@@ -63,7 +63,7 @@ from aiogram.types import (
 # 01. НАСТРОЙКИ
 # ============================================================
 
-VERSION = "Vertical v2.4.1"
+VERSION = "Vertical v2.4.2"
 ENGINE = "Geometry Pair Engine"
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -121,6 +121,9 @@ BLUE_CROSS_K = 0.80
 CHECK_CIRCLE_K = 1.30
 
 DETAIL_MAX_CLUSTERS = 3
+HOLE_CLUSTER_MAX_SPAN = 1.60
+HOLE_CLUSTER_MIN_PTS = 5
+AUTO_HOLE_LAYER = "ОТВЕРСТИЯ_АВТО"
 
 INK = "#111111"
 GREY = "#808080"
@@ -627,10 +630,13 @@ def parse_dxf(path, shift=(0, 0), override=""):
             edges = list(zip(pts, pts[1:]))
             if closed:
                 edges.append((pts[-1], pts[0]))
-            for a, b in edges:
-                if math.dist(a[:2], b[:2]) <= EPS:
-                    continue
-                project.segments.append(Segment(a, b, layer, kind))
+            if kind == "CIRCLE":
+                project.geometry_stats["circles_excluded_from_calc"] += 1
+            else:
+                for a, b in edges:
+                    if math.dist(a[:2], b[:2]) <= EPS:
+                        continue
+                    project.segments.append(Segment(a, b, layer, kind))
         except Exception:
             project.skipped[kind] += 1
             log.warning("Не обработан DXF: %s, слой %s", kind, layer)
@@ -995,10 +1001,51 @@ def nearby_faces(p, project, survey):
 # 10. ПЕРВИЧНЫЕ ИЗМЕРЕНИЯ
 # ============================================================
 
+
+def detect_hole_clusters(points, max_span=HOLE_CLUSTER_MAX_SPAN, min_pts=HOLE_CLUSTER_MIN_PTS):
+    """Находит компактные скопления точек (вероятные проёмы/отверстия) для диагностики и авто-пометки."""
+    candidates = [p for p in points if not p.kind]
+    if len(candidates) < min_pts:
+        return [], set()
+    used = [False] * len(candidates)
+    clusters = []
+    radius = max_span * 0.65
+    for i in range(len(candidates)):
+        if used[i]:
+            continue
+        stack = [i]
+        used[i] = True
+        group = []
+        while stack:
+            k = stack.pop()
+            pk = candidates[k]
+            group.append(pk)
+            for j in range(len(candidates)):
+                if not used[j]:
+                    pj = candidates[j]
+                    if math.hypot(pj.x - pk.x, pj.y - pk.y) <= radius:
+                        used[j] = True
+                        stack.append(j)
+        if len(group) >= min_pts:
+            xs = [p.x for p in group]
+            ys = [p.y for p in group]
+            span = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+            hs = [p.h for p in group]
+            h_spread = max(hs) - min(hs)
+            if span <= max_span and h_spread <= 1.20:
+                clusters.append(group)
+    auto_uids = {p.uid for grp in clusters for p in grp}
+    return clusters, auto_uids
+
 def compute(survey, project):
     rows = []
     excluded = []
     openings = []
+    hole_clusters, auto_hole_uids = detect_hole_clusters(survey.points)
+    project.geometry_stats["auto_hole_clusters"] = len(hole_clusters)
+    project.geometry_stats["auto_hole_points"] = len(auto_hole_uids)
+    auto_holes = []
+
     for p in survey.points:
         if p.kind == "OPENING":
             openings.append(p)
@@ -1043,6 +1090,10 @@ def compute(survey, project):
             if candidate.distance <= best.distance + AMBIGUOUS_TOL + EPS and candidate.face not in corner_faces:
                 add_issue(row, W_FACE)
                 break
+        if p.uid in auto_hole_uids:
+            add_issue(row, "Авто-кластер отверстия (проверка)")
+            diagnostic(row, "Попадание в компактное скопление точек (возможный проём/отверстие).")
+            auto_holes.append(p)
         rows.append(row)
         if confirmed and survey.corners:
             _, i, j = valid[0]
@@ -1946,7 +1997,7 @@ def find_conflict_clusters(scene, max_clusters=DETAIL_MAX_CLUSTERS):
     if not anchors:
         return []
 
-    radius = max(scene.off * 18.0, 2.0)
+    radius = max(scene.off * 9.0, 1.1)
     used = [False] * len(anchors)
     clusters = []
 
@@ -1969,7 +2020,7 @@ def find_conflict_clusters(scene, max_clusters=DETAIL_MAX_CLUSTERS):
         weight = sum(m[2] for m in members)
         xs = [m[0] for m in members]
         ys = [m[1] for m in members]
-        pad = max(scene.off * 10.0, 1.5)
+        pad = max(scene.off * 5.0, 0.8)
         bounds = (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
         clusters.append((weight, len(members), bounds))
 
@@ -2251,7 +2302,9 @@ def scene_report(scene):
         f"Наложения: {project.geometry_stats['overlap']}",
         f"Смешанных опор: {len(project.mixed_faces)}",
         f"Точек на смешанных опорах: {mixed}",
-        f"Расчётных граней: {len(project.face_members)}", "",
+        f"Расчётных граней: {len(project.face_members)}",
+        f"Окружностей исключено из расчёта: {project.geometry_stats['circles_excluded_from_calc']}",
+        f"Авто-кластеров отверстий: {project.geometry_stats['auto_hole_clusters']} (точек: {project.geometry_stats['auto_hole_points']})", "",
         f"Более {s.tol_mm:g} мм: {sum(r.mm > s.tol_mm + EPS for r in primary)}",
         f"🔴 Более {s.red_mm:g} мм: {sum(r.mm > s.red_mm + EPS for r in primary)}",
         f"🟠 Проверить: {sum(bool(r.issues) for r in primary)}",
@@ -2302,6 +2355,11 @@ def write_reports(scene, folder):
     report.extend(["", "СТАТИСТИКА ПОДБОРА ПАР"])
     for key, value in sorted(scene.pair_stats.items()):
         report.append(f"{key}: {value}")
+    reject_reasons = [(k.replace("Отказ: ", ""), v) for k, v in scene.pair_stats.items() if k.startswith("Отказ: ")]
+    if reject_reasons:
+        report.extend(["", "ПРИЧИНЫ НЕПРИНЯТЫХ ПАР (СВОДКА)"])
+        for reason, cnt in sorted(reject_reasons, key=lambda x: -x[1]):
+            report.append(f"  {reason}: {cnt}")
     report.extend(["", "СФОРМИРОВАННЫЕ ОСНОВНЫЕ ПАРЫ", "Пара;В_номер;В_UID;В_H;В_мм;Н_номер;Н_UID;Н_H;Н_мм;Опора;Вдоль_мм;ΔXY_мм;ΔH_мм;Тип"])
     for flag in scene.flags:
         if len(flag.rows) != 2:
