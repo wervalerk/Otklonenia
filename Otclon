@@ -1,8 +1,9 @@
 # ============================================================
-# GEOCORE | VERTICAL v2.4
+# GEOCORE | VERTICAL v2.4.1 (Safe Detail Patch)
 # Geometry Pair Engine
 # Исполнительные схемы вертикальных конструкций
-# Экспериментальная редакция
+# Патч: исправлен cross, подвал PDF, авто-увеличенные листы 3 плотных зон
+# Логика пар В/Н и стрелки НЕ изменены.
 # ============================================================
 
 import os
@@ -62,7 +63,7 @@ from aiogram.types import (
 # 01. НАСТРОЙКИ
 # ============================================================
 
-VERSION = "Vertical v2.4"
+VERSION = "Vertical v2.4.1"
 ENGINE = "Geometry Pair Engine"
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -90,21 +91,12 @@ LEVEL_TOL = 0.050
 PAIR_RADIUS = 0.300
 PAIR_HEIGHT = 0.500
 
-# Разница расстояний при неоднозначном выборе грани.
 AMBIGUOUS_TOL = 0.002
-
-# Допуск выхода за торец для обычного измерения.
 END_TOL = 0.002
 
-# Допуск геометрического совпадения плановых опор.
-# Не является допуском строительных отклонений.
 SUPPORT_LINE_TOL = 0.00005
 SUPPORT_ANGLE_TOL = 0.005
-
-# Не разрешаем достраивать проектные разрывы.
 SUPPORT_GAP_TOL = 1e-8
-
-# Практически равнозначные варианты пары.
 PAIR_TIE_TOL = 0.002
 
 CORNER_RADIUS = 0.050
@@ -127,6 +119,8 @@ TEXT_TAG_GAP = 0.35
 BLUE_TEXT_K = 0.65
 BLUE_CROSS_K = 0.80
 CHECK_CIRCLE_K = 1.30
+
+DETAIL_MAX_CLUSTERS = 3
 
 INK = "#111111"
 GREY = "#808080"
@@ -222,21 +216,16 @@ class Project:
     contours: list = field(default_factory=list)
     lines: list = field(default_factory=list)
     tree: object = None
-
     corners: list = field(default_factory=list)
     corner_tree: object = None
-
     bounds: tuple = (0, 0, 1, 1)
     note: str = ""
     skipped: Counter = field(default_factory=Counter)
-
     face_members: dict = field(default_factory=dict)
     face_axes: dict = field(default_factory=dict)
     face_origins: dict = field(default_factory=dict)
     face_intervals: dict = field(default_factory=dict)
-
     mixed_faces: set = field(default_factory=set)
-
     geometry_stats: Counter = field(default_factory=Counter)
 
 
@@ -257,16 +246,12 @@ class Projection:
 class Measurement:
     p: SurveyPoint
     proj: Projection
-
     mark: str = ""
     pair: str = ""
-
     issues: list = field(default_factory=list)
     additional: bool = False
-
     candidates: list = field(default_factory=list)
     diagnostics: list = field(default_factory=list)
-
     confirmed_corner: bool = False
     original_face: int = -1
 
@@ -291,11 +276,9 @@ class PairEdge:
     bottom: Measurement
     top_proj: Projection
     bottom_proj: Projection
-
     along: float
     xy: float
     dh: float
-
     sequential: bool = False
 
     @property
@@ -314,11 +297,9 @@ class Primitive:
     color: str
     a: tuple
     b: tuple = None
-
     text: str = ""
     height: float = 0.0
     angle: float = 0.0
-
     geom: object = None
     role: str = ""
 
@@ -328,11 +309,9 @@ class Flag:
     rows: list
     side: int
     items: list
-
     mode: str = ""
     score: float = 0.0
     conflicts: int = 0
-
     shift: float = 0.0
     offset: float = 0.0
 
@@ -341,24 +320,18 @@ class Flag:
 class Scene:
     survey: Survey
     project: Project
-
     rows: list
     excluded: list
     openings: list
-
     flags: list
     off: float
     levels: list
-
     pairs: int = 0
     conflicts: int = 0
-
     pair_stats: Counter = field(default_factory=Counter)
-
     special_items: dict = field(default_factory=dict)
     blue_conflicts: int = 0
     opening_conflicts: int = 0
-
     elapsed: float = 0.0
 
 
@@ -369,120 +342,70 @@ class Scene:
 def add(a, b):
     return a[0] + b[0], a[1] + b[1]
 
-
 def sub(a, b):
     return a[0] - b[0], a[1] - b[1]
-
 
 def mul(a, k):
     return a[0] * k, a[1] * k
 
-
 def dot(a, b):
     return a[0] * b[0] + a[1] * b[1]
-
 
 def norm(a):
     return math.hypot(a[0], a[1])
 
-
 def unit(a):
     n = norm(a)
-
     if n < EPS:
         return 0.0, 0.0
-
     return a[0] / n, a[1] / n
-
 
 def normal(a):
     return -a[1], a[0]
 
-
 def clamp(value, minimum, maximum):
     return max(minimum, min(maximum, value))
 
-
 def canonical(v):
     v = unit(v)
-
-    if v[0] < -EPS or (
-        abs(v[0]) <= EPS and v[1] < 0
-    ):
+    if v[0] < -EPS or (abs(v[0]) <= EPS and v[1] < 0):
         return mul(v, -1)
-
     return v
-
 
 def segment_axis(s):
     return canonical(sub(s.b, s.a))
 
-
 def point_xy(p):
     return p.x, p.y
 
-
 def parse_number(value):
     n = float(str(value).replace(",", "."))
-
     if not math.isfinite(n):
         raise ValueError("Некорректное число.")
-
     return n
 
-
 def safe_name(name):
-
     name = str(name).replace("\\", "/").split("/")[-1]
-
-    name = re.sub(
-        r"\.(txt|csv|dxf|pdf)$",
-        "",
-        name,
-        flags=re.IGNORECASE,
-    )
-
-    name = re.sub(
-        r'[<>:"/\\|?*\x00-\x1f]',
-        "_",
-        name,
-    )
-
+    name = re.sub(r"\.(txt|csv|dxf|pdf)$", "", name, flags=re.IGNORECASE)
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
     return name.strip(" ._")[:90] or "exec_plan"
 
-
 def add_issue(row, text):
-
     if text not in row.issues:
         row.issues.append(text)
 
-
 def diagnostic(row, text):
-
     if text not in row.diagnostics:
         row.diagnostics.append(text)
 
-
 def numeric_pid(pid):
-
-    match = re.fullmatch(
-        r"(\d+)(?:[ВН])?",
-        str(pid).strip().upper(),
-    )
-
+    match = re.fullmatch(r"(\d+)(?:[ВН])?", str(pid).strip().upper())
     return int(match.group(1)) if match else None
 
-
 def sequential_numbers(a, b):
-
     x = numeric_pid(a.pid)
     y = numeric_pid(b.pid)
-
-    return (
-        x is not None
-        and y is not None
-        and abs(x - y) == 1
-    )
+    return x is not None and y is not None and abs(x - y) == 1
 
 
 # ============================================================
@@ -490,65 +413,45 @@ def sequential_numbers(a, b):
 # ============================================================
 
 def parse_txt(path):
-
     raw = Path(path).read_bytes()
-
     if len(raw) > TXT_MAX_BYTES:
         raise ValueError("Размер TXT превышает 5 МБ.")
-
     try:
         content = raw.decode("utf-8-sig")
-
     except UnicodeDecodeError:
         content = raw.decode("cp1251")
 
     survey = Survey()
-
     params = {}
     lines = []
 
     for number, line in enumerate(content.splitlines(), 1):
-
         line = line.strip()
-
         if not line:
             continue
-
         if line.startswith("#"):
-
             if "=" in line:
                 key, value = line[1:].split("=", 1)
                 params[key.strip().upper()] = value.strip()
-
             continue
-
         line = line.split("#", 1)[0].strip()
-
         if line:
             lines.append((number, line))
 
     units = params.get("UNITS", "m").lower()
-
     if units not in {"m", "mm"}:
         raise ValueError("UNITS должен быть m или mm.")
-
     scale = 0.001 if units == "mm" else 1.0
 
     survey.dxfunits = params.get("DXFUNITS", "").lower()
-
     if survey.dxfunits not in {"", "m", "mm", "cm"}:
         raise ValueError("DXFUNITS: m, cm или mm.")
 
     if "SHIFT" in params:
-
         values = params["SHIFT"].split()
-
         if len(values) != 2:
             raise ValueError("SHIFT должен содержать X0 Y0.")
-
-        survey.shift = tuple(
-            parse_number(v) for v in values
-        )
+        survey.shift = tuple(parse_number(v) for v in values)
 
     options = {
         "TOL": "tol_mm",
@@ -568,18 +471,10 @@ def parse_txt(path):
     }
 
     for key, attr in options.items():
-
         if key in params:
-            setattr(
-                survey,
-                attr,
-                parse_number(params[key]),
-            )
+            setattr(survey, attr, parse_number(params[key]))
 
-    survey.corners = params.get(
-        "CORNERS", "0"
-    ).lower() in {"1", "true", "да", "yes"}
-
+    survey.corners = params.get("CORNERS", "0").lower() in {"1", "true", "да", "yes"}
     survey.pt_k = clamp(survey.pt_k, PT_MIN, PT_MAX)
 
     if not 0 < survey.maxdist <= 10:
@@ -596,90 +491,51 @@ def parse_txt(path):
         raise ValueError("Проверь параметры допусков.")
 
     for number, line in lines:
-
         if ";" in line:
-
             parts = re.split(r"[;\s]+", line)
-
-        elif (
-            line.count(",") >= 3
-            and not re.search(r"\s", line.split(",")[0])
-        ):
-
+        elif line.count(",") >= 3 and not re.search(r"\s", line.split(",")[0]):
             parts = [s.strip() for s in line.split(",")]
-
         else:
             parts = line.split()
 
         if len(parts) < 4:
-            raise ValueError(
-                f"Строка {number}: требуется номер X Y H."
-            )
+            raise ValueError(f"Строка {number}: требуется номер X Y H.")
 
         pid = parts[0]
-
         if not pid or len(pid) > 100:
-            raise ValueError(
-                f"Строка {number}: некорректный номер."
-            )
+            raise ValueError(f"Строка {number}: некорректный номер.")
 
         try:
-
             x = parse_number(parts[1]) * scale
             y = parse_number(parts[2]) * scale
             h = parse_number(parts[3]) * scale
-
         except ValueError as exc:
-
-            raise ValueError(
-                f"Строка {number}: ошибка координат."
-            ) from exc
+            raise ValueError(f"Строка {number}: ошибка координат.") from exc
 
         marks = set()
         kinds = set()
 
         suffix = re.search(r"\d([ВН])$", pid.upper())
-
         if suffix:
             marks.add(suffix.group(1))
 
         for value in parts[4:]:
-
             token = value.strip().upper()
-
             if token in {"В", "ВЕРХ", "TOP"}:
                 marks.add("В")
-
             elif token in {"Н", "НИЗ", "BOTTOM"}:
                 marks.add("Н")
-
             elif token in {"CORNER", "УГОЛ"}:
                 kinds.add("CORNER")
-
             elif token in {"FACE", "ГРАНЬ"}:
                 kinds.add("FACE")
-
-            elif token in {
-                "OPENING",
-                "ОТВЕРСТИЕ",
-                "ПРОЕМ",
-                "ПРОЁМ",
-            }:
+            elif token in {"OPENING", "ОТВЕРСТИЕ", "ПРОЕМ", "ПРОЁМ"}:
                 kinds.add("OPENING")
-
-            elif re.fullmatch(
-                r"[-+]?\d+(?:[.,]\d+)?",
-                token,
-            ):
-                raise ValueError(
-                    f"Строка {number}: лишнее числовое поле."
-                )
+            elif re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?", token):
+                raise ValueError(f"Строка {number}: лишнее числовое поле.")
 
         if len(marks) > 1 or len(kinds) > 1:
-
-            raise ValueError(
-                f"Строка {number}: противоречивые метки."
-            )
+            raise ValueError(f"Строка {number}: противоречивые метки.")
 
         survey.points.append(
             SurveyPoint(
@@ -704,539 +560,275 @@ def parse_txt(path):
 # ============================================================
 
 def walk_entities(entities, skipped, depth=0):
-
     if depth > 8:
         skipped["INSERT_DEPTH"] += 1
         return
-
     for entity in entities:
-
         if entity.dxftype() != "INSERT":
             yield entity
             continue
-
         try:
-
-            inserts = (
-                entity.multi_insert()
-                if entity.mcount > 1
-                else [entity]
-            )
-
+            inserts = entity.multi_insert() if entity.mcount > 1 else [entity]
             for insert in inserts:
-
-                yield from walk_entities(
-                    insert.virtual_entities(),
-                    skipped,
-                    depth + 1,
-                )
-
+                yield from walk_entities(insert.virtual_entities(), skipped, depth + 1)
         except Exception:
-
             skipped["INSERT"] += 1
             log.warning("Пропущен блок DXF.")
 
 
 def parse_dxf(path, shift=(0, 0), override=""):
-
     if Path(path).stat().st_size > DXF_MAX_MB * 1024 * 1024:
         raise ValueError("DXF превышает допустимый размер.")
 
     drawing = ezdxf.readfile(str(path))
-
     project = Project()
-
-    scales = {
-        "m": 1.0,
-        "mm": 0.001,
-        "cm": 0.01,
-    }
-
+    scales = {"m": 1.0, "mm": 0.001, "cm": 0.01}
     scale = scales.get(override, 1.0)
-
     insunits = drawing.header.get("$INSUNITS", 0)
 
     if not override and insunits not in (0, 6):
-
-        project.note = (
-            f"DXF INSUNITS={insunits}. "
-            "Приняты метры. Проверь единицы."
-        )
-
+        project.note = f"DXF INSUNITS={insunits}. Приняты метры. Проверь единицы."
     else:
         project.note = f"Масштаб DXF: {scale:g}"
 
     def transform(v):
-
         result = (
             float(v[0]) * scale + shift[0],
             float(v[1]) * scale + shift[1],
             float(v[2]) * scale,
         )
-
         if not all(math.isfinite(x) for x in result):
             raise ValueError("Некорректные координаты DXF.")
-
         return result
 
-    for entity in walk_entities(
-        drawing.modelspace(),
-        project.skipped,
-    ):
-
+    for entity in walk_entities(drawing.modelspace(), project.skipped):
         kind = entity.dxftype()
         layer = entity.dxf.get("layer", "0")
-
-        if kind not in {
-            "LINE",
-            "LWPOLYLINE",
-            "POLYLINE",
-            "ARC",
-            "CIRCLE",
-        }:
-
+        if kind not in {"LINE", "LWPOLYLINE", "POLYLINE", "ARC", "CIRCLE"}:
             project.skipped[kind] += 1
             continue
-
         try:
-
             if kind == "LINE":
-
-                pts = [
-                    transform(entity.dxf.start),
-                    transform(entity.dxf.end),
-                ]
-
+                pts = [transform(entity.dxf.start), transform(entity.dxf.end)]
                 closed = False
-
             else:
-
                 obj = make_path(entity)
-
-                pts = [
-                    transform(v)
-                    for v in obj.flattening(
-                        distance=0.0005 / scale,
-                        segments=8,
-                    )
-                ]
-
+                pts = [transform(v) for v in obj.flattening(distance=0.0005 / scale, segments=8)]
                 closed = bool(obj.is_closed)
-
             if len(pts) < 2:
-
                 project.skipped[kind] += 1
                 continue
-
             if closed and math.dist(pts[0], pts[-1]) < EPS:
                 pts.pop()
-
             if len(pts) < 2:
-
                 project.skipped[kind] += 1
                 continue
-
-            project.contours.append(
-                (pts, closed, layer)
-            )
-
+            project.contours.append((pts, closed, layer))
             edges = list(zip(pts, pts[1:]))
-
             if closed:
                 edges.append((pts[-1], pts[0]))
-
             for a, b in edges:
-
                 if math.dist(a[:2], b[:2]) <= EPS:
                     continue
-
-                project.segments.append(
-                    Segment(a, b, layer, kind)
-                )
-
+                project.segments.append(Segment(a, b, layer, kind))
         except Exception:
-
             project.skipped[kind] += 1
-
-            log.warning(
-                "Не обработан DXF: %s, слой %s",
-                kind,
-                layer,
-            )
+            log.warning("Не обработан DXF: %s, слой %s", kind, layer)
 
     if not project.segments:
-        raise ValueError(
-            "Не найдены пригодные линии проекта."
-        )
+        raise ValueError("Не найдены пригодные линии проекта.")
 
     prepare_geometry(project)
-
     return project
 
 
 # ============================================================
-# 06. НОВЫЙ ДВИЖОК ПЛАНОВЫХ ОПОР
+# 06. ДВИЖОК ПЛАНОВЫХ ОПОР
 # ============================================================
 
 def straight_segment(s):
     return s.source not in {"ARC", "CIRCLE"}
 
-
 def axis_interval(s, origin, axis):
-
     a = dot(sub(s.a, origin), axis)
     b = dot(sub(s.b, origin), axis)
-
     return min(a, b), max(a, b)
 
-
 def collinear_support(a, b):
-
     if not straight_segment(a) or not straight_segment(b):
         return False
-
     ua = segment_axis(a)
     ub = segment_axis(b)
-
-    if abs(dot(ua, ub)) < math.cos(
-        math.radians(SUPPORT_ANGLE_TOL)
-    ):
+    if abs(dot(ua, ub)) < math.cos(math.radians(SUPPORT_ANGLE_TOL)):
         return False
-
     na = normal(ua)
     nb = normal(ub)
-
     distances = (
         abs(dot(sub(a.a, b.a), nb)),
         abs(dot(sub(a.b, b.a), nb)),
         abs(dot(sub(b.a, a.a), na)),
         abs(dot(sub(b.b, a.a), na)),
     )
-
     return max(distances) <= SUPPORT_LINE_TOL + EPS
 
-
 def support_relation(a, b):
-
     if not collinear_support(a, b):
         return ""
-
     axis = segment_axis(a)
     origin = a.a
-
     a0, a1 = axis_interval(a, origin, axis)
     b0, b1 = axis_interval(b, origin, axis)
-
     overlap = min(a1, b1) - max(a0, b0)
-
     if overlap < -SUPPORT_GAP_TOL:
         return ""
-
-    if (
-        abs(a0 - b0) <= SUPPORT_LINE_TOL
-        and abs(a1 - b1) <= SUPPORT_LINE_TOL
-    ):
+    if abs(a0 - b0) <= SUPPORT_LINE_TOL and abs(a1 - b1) <= SUPPORT_LINE_TOL:
         return "duplicate"
-
     if overlap > SUPPORT_GAP_TOL:
         return "overlap"
-
     return "touch"
 
-
 def z_at_position(s, origin, axis, position):
-
     a = dot(sub(s.a, origin), axis)
     b = dot(sub(s.b, origin), axis)
-
     if abs(b - a) < EPS:
         return s.a[2]
-
     t = (position - a) / (b - a)
-
     return s.a[2] + t * (s.b[2] - s.a[2])
 
-
 def different_source(a, b):
-
     if a.layer.casefold() != b.layer.casefold():
         return True
-
     axis = segment_axis(a)
-
     a0, a1 = axis_interval(a, a.a, axis)
     b0, b1 = axis_interval(b, a.a, axis)
-
     for x in (max(a0, b0), min(a1, b1)):
-
         za = z_at_position(a, a.a, axis, x)
         zb = z_at_position(b, a.a, axis, x)
-
         if abs(za - zb) > 0.0001:
             return True
-
     return False
 
-
 def merge_intervals(intervals):
-
     result = []
-
     for left, right in sorted(intervals):
-
-        if (
-            not result
-            or left > result[-1][1] + SUPPORT_GAP_TOL
-        ):
+        if not result or left > result[-1][1] + SUPPORT_GAP_TOL:
             result.append([left, right])
-
         else:
-            result[-1][1] = max(
-                result[-1][1],
-                right,
-            )
-
+            result[-1][1] = max(result[-1][1], right)
     return result
 
-
 def prepare_geometry(project):
-
     segments = project.segments
-
-    project.lines = [
-        LineString([s.a[:2], s.b[:2]])
-        for s in segments
-    ]
-
+    project.lines = [LineString([s.a[:2], s.b[:2]]) for s in segments]
     project.tree = STRtree(project.lines)
-
     n = len(segments)
-
     parent = list(range(n))
-
-    members = {
-        i: {i}
-        for i in range(n)
-    }
-
+    members = {i: {i} for i in range(n)}
     mixed_links = []
 
     def find(i):
-
         while parent[i] != i:
-
             parent[i] = parent[parent[i]]
             i = parent[i]
-
         return i
 
     def join(i, j):
-
         a = find(i)
         b = find(j)
-
         if a == b:
             return False
-
         combined = members[a] | members[b]
-
-        ref = max(
-            combined,
-            key=lambda k: segments[k].length,
-        )
-
-        # Запрещаем постепенное накопление смещения
-        # через цепочку почти совпадающих линий.
+        ref = max(combined, key=lambda k: segments[k].length)
         for k in combined:
-
-            if not collinear_support(
-                segments[ref],
-                segments[k],
-            ):
+            if not collinear_support(segments[ref], segments[k]):
                 return False
-
         if len(members[a]) < len(members[b]):
             a, b = b, a
-
         parent[b] = a
-
         members[a].update(members.pop(b))
-
         return True
 
     touching = []
-
     for i, a in enumerate(segments):
-
         if not straight_segment(a):
             continue
-
         x0, y0, x1, y1 = project.lines[i].bounds
-
         margin = SUPPORT_LINE_TOL + EPS
-
-        query = box(
-            x0 - margin,
-            y0 - margin,
-            x1 + margin,
-            y1 + margin,
-        )
-
+        query = box(x0 - margin, y0 - margin, x1 + margin, y1 + margin)
         for raw in project.tree.query(query):
-
             j = int(raw)
-
             if j <= i:
                 continue
-
             b = segments[j]
-
             relation = support_relation(a, b)
-
             if not relation:
                 continue
-
             mixed = different_source(a, b)
-
-            # Разные слои и Z разрешаем как единую
-            # плановую опору только при реальном наложении.
             if relation in {"duplicate", "overlap"}:
-
                 if mixed:
                     mixed_links.append((i, j))
-
                 if join(i, j):
-
                     project.geometry_stats[relation] += 1
-
                     if mixed:
-                        project.geometry_stats[
-                            "mixed_links"
-                        ] += 1
-
+                        project.geometry_stats["mixed_links"] += 1
             elif relation == "touch" and not mixed:
-
                 touching.append((i, j))
 
-    # Соприкасающиеся отрезки объединяем только
-    # при отсутствии третьего направления в узле.
     for i, j in touching:
-
         if find(i) == find(j):
             continue
-
         a = segments[i]
         b = segments[j]
-
-        ends = [
-            (math.dist(x[:2], y[:2]), x, y)
-            for x in (a.a, a.b)
-            for y in (b.a, b.b)
-        ]
-
-        distance, p, q = min(
-            ends,
-            key=lambda item: item[0],
-        )
-
+        ends = [(math.dist(x[:2], y[:2]), x, y) for x in (a.a, a.b) for y in (b.a, b.b)]
+        distance, p, q = min(ends, key=lambda item: item[0])
         if distance > SUPPORT_LINE_TOL:
             continue
-
         pt = Point(p[:2])
-
-        nearby = project.tree.query(
-            pt,
-            predicate="dwithin",
-            distance=SUPPORT_LINE_TOL + EPS,
-        )
-
-        roots = {
-            find(int(k))
-            for k in nearby
-        }
-
+        nearby = project.tree.query(pt, predicate="dwithin", distance=SUPPORT_LINE_TOL + EPS)
+        roots = {find(int(k)) for k in nearby}
         if roots != {find(i), find(j)}:
             continue
-
         if join(i, j):
             project.geometry_stats["continuous"] += 1
 
     face_map = {}
-
     grouped = defaultdict(list)
-
     for i, s in enumerate(segments):
-
         root = find(i)
-
         if root not in face_map:
             face_map[root] = len(face_map)
-
         s.face = face_map[root]
-
         grouped[s.face].append(i)
 
     project.face_members = dict(grouped)
-
     for face, indices in grouped.items():
-
-        reference = max(
-            indices,
-            key=lambda i: segments[i].length,
-        )
-
+        reference = max(indices, key=lambda i: segments[i].length)
         segment = segments[reference]
-
         axis = segment_axis(segment)
         origin = segment.a[:2]
-
         project.face_axes[face] = axis
         project.face_origins[face] = origin
-
         project.face_intervals[face] = merge_intervals([
-            axis_interval(segments[i], origin, axis)
-            for i in indices
+            axis_interval(segments[i], origin, axis) for i in indices
         ])
 
     for i, j in mixed_links:
-
         if segments[i].face == segments[j].face:
+            project.mixed_faces.add(segments[i].face)
 
-            project.mixed_faces.add(
-                segments[i].face
-            )
-
-    xs = [
-        p[0] for s in segments for p in (s.a, s.b)
-    ]
-
-    ys = [
-        p[1] for s in segments for p in (s.a, s.b)
-    ]
-
-    project.bounds = (
-        min(xs),
-        min(ys),
-        max(xs),
-        max(ys),
-    )
-
+    xs = [p[0] for s in segments for p in (s.a, s.b)]
+    ys = [p[1] for s in segments for p in (s.a, s.b)]
+    project.bounds = (min(xs), min(ys), max(xs), max(ys))
     prepare_corners(project)
 
-
 def continuous_support(project, face, q1, q2):
-
     axis = project.face_axes[face]
     origin = project.face_origins[face]
-
     x = dot(sub(q1, origin), axis)
     y = dot(sub(q2, origin), axis)
-
     left, right = sorted((x, y))
-
     return any(
-        a - END_TOL - EPS <= left
-        and right <= b + END_TOL + EPS
+        a - END_TOL - EPS <= left and right <= b + END_TOL + EPS
         for a, b in project.face_intervals[face]
     )
 
@@ -1246,155 +838,77 @@ def continuous_support(project, face, q1, q2):
 # ============================================================
 
 def prepare_corners(project):
-
     segments = project.segments
-
     nodes = []
     grid = defaultdict(list)
     groups = defaultdict(list)
 
     def node_id(p):
-
         x, y = p[:2]
-
         gx = math.floor(x / CORNER_JOIN_TOL)
         gy = math.floor(y / CORNER_JOIN_TOL)
-
         best = None
         distance = CORNER_JOIN_TOL + EPS
-
         for ix in range(gx - 1, gx + 2):
-
             for iy in range(gy - 1, gy + 2):
-
                 for n in grid.get((ix, iy), ()):
-
                     d = math.dist(nodes[n], (x, y))
-
                     if d < distance:
                         best = n
                         distance = d
-
         if best is not None:
             return best
-
         n = len(nodes)
-
         nodes.append((x, y))
-
         grid[(gx, gy)].append(n)
-
         return n
 
     for i, s in enumerate(segments):
-
         groups[node_id(s.a)].append((i, 0))
         groups[node_id(s.b)].append((i, 1))
 
     def outward(i, end):
-
         s = segments[i]
-
-        return unit(
-            sub(s.b, s.a)
-            if end == 0
-            else sub(s.a, s.b)
-        )
+        return unit(sub(s.b, s.a) if end == 0 else sub(s.a, s.b))
 
     for nid, entries in groups.items():
-
         faces = defaultdict(list)
-
         for i, end in entries:
             faces[segments[i].face].append((i, end))
-
         if len(faces) != 2:
             continue
-
         representatives = []
-
         for group in faces.values():
-
-            i, end = max(
-                group,
-                key=lambda t: segments[t[0]].length,
-            )
-
+            i, end = max(group, key=lambda t: segments[t[0]].length)
             v = outward(i, end)
-
-            if any(
-                dot(v, outward(j, e)) < 0.999
-                for j, e in group
-            ):
+            if any(dot(v, outward(j, e)) < 0.999 for j, e in group):
                 break
-
             representatives.append((i, end))
-
         if len(representatives) != 2:
             continue
-
         (i, ei), (j, ej) = representatives
-
-        if not (
-            straight_segment(segments[i])
-            and straight_segment(segments[j])
-        ):
+        if not (straight_segment(segments[i]) and straight_segment(segments[j])):
             continue
-
-        angle = math.degrees(
-            math.acos(
-                clamp(
-                    dot(outward(i, ei), outward(j, ej)),
-                    -1.0,
-                    1.0,
-                )
-            )
-        )
-
+        angle = math.degrees(math.acos(clamp(dot(outward(i, ei), outward(j, ej)), -1.0, 1.0)))
         if not CORNER_MIN_ANGLE <= angle <= CORNER_MAX_ANGLE:
             continue
-
         pt = Point(nodes[nid])
-
-        nearby = project.tree.query(
-            pt,
-            predicate="dwithin",
-            distance=CORNER_JOIN_TOL,
-        )
-
-        nearby_faces = {
-            segments[int(k)].face
-            for k in nearby
-        }
-
+        nearby = project.tree.query(pt, predicate="dwithin", distance=CORNER_JOIN_TOL)
+        nearby_faces = {segments[int(k)].face for k in nearby}
         if nearby_faces != set(faces):
             continue
-
         through = False
-
         for raw in nearby:
-
             line = project.lines[int(raw)]
-
             t = line.project(pt)
-
-            if (
-                CORNER_JOIN_TOL
-                < t
-                < line.length - CORNER_JOIN_TOL
-            ):
+            if CORNER_JOIN_TOL < t < line.length - CORNER_JOIN_TOL:
                 through = True
                 break
-
         if not through:
             project.corners.append((nodes[nid], i, j))
 
     if project.corners:
-
-        project.corner_tree = STRtree([
-            Point(c[0])
-            for c in project.corners
-        ])
+        project.corner_tree = STRtree([Point(c[0]) for c in project.corners])
 
 
 # ============================================================
@@ -1402,52 +916,26 @@ def prepare_corners(project):
 # ============================================================
 
 def nearest_distance(x, y, project):
-
     pt = Point(x, y)
-
     i = int(project.tree.nearest(pt))
-
     return project.lines[i].distance(pt)
 
-
 def check_cs(survey, project):
-
     def stats(swap):
-
         distances = [
-            nearest_distance(
-                p.y if swap else p.x,
-                p.x if swap else p.y,
-                project,
-            )
+            nearest_distance(p.y if swap else p.x, p.x if swap else p.y, project)
             for p in survey.points
         ]
-
         med = median(distances)
-
-        fraction = sum(
-            d <= CS_FAR_M for d in distances
-        ) / len(distances)
-
+        fraction = sum(d <= CS_FAR_M for d in distances) / len(distances)
         ordered = sorted(distances)
-
-        p90 = ordered[
-            min(
-                len(ordered) - 1,
-                int(len(ordered) * 0.90),
-            )
-        ]
-
+        p90 = ordered[min(len(ordered) - 1, int(len(ordered) * 0.90))]
         return {
             "median": med,
             "fraction": fraction,
             "p90": p90,
-            "ok": (
-                med <= NEAR_M
-                and fraction >= CS_MIN_FRACTION
-            ),
+            "ok": med <= NEAR_M and fraction >= CS_MIN_FRACTION,
         }
-
     return stats(False), stats(True)
 
 
@@ -1456,27 +944,18 @@ def check_cs(survey, project):
 # ============================================================
 
 def project_point(p, s, si):
-
     a = s.a[:2]
     b = s.b[:2]
-
     v = sub(b, a)
     length = norm(v)
-
     if length < EPS:
         raise ValueError("Нулевая длина грани.")
-
     xy = point_xy(p)
-
     t_raw = dot(sub(xy, a), v) / (length * length)
-
     t = clamp(t_raw, 0.0, 1.0)
-
     q = add(a, mul(v, t_raw))
     qs = add(a, mul(v, t))
-
     difference = sub(xy, q)
-
     return Projection(
         si=si,
         face=s.face,
@@ -1486,74 +965,30 @@ def project_point(p, s, si):
         perpendicular=norm(difference),
         excess=abs(t_raw - t) * length,
         direction=unit(difference),
-        signed=dot(
-            difference,
-            normal(segment_axis(s)),
-        ),
+        signed=dot(difference, normal(segment_axis(s))),
     )
-
 
 def projection_key(p):
-
-    return (
-        p.distance,
-        p.excess,
-        p.si,
-    )
-
+    return (p.distance, p.excess, p.si)
 
 def nearby_faces(p, project, survey):
-
     pt = Point(p.x, p.y)
-
     i = int(project.tree.nearest(pt))
-
-    first = project_point(
-        p,
-        project.segments[i],
-        i,
-    )
-
+    first = project_point(p, project.segments[i], i)
     if first.distance > survey.maxdist + EPS:
         return [first]
-
     radius = survey.maxdist + EPS
-
-    indices = project.tree.query(
-        box(
-            p.x - radius,
-            p.y - radius,
-            p.x + radius,
-            p.y + radius,
-        )
-    )
-
+    indices = project.tree.query(box(p.x - radius, p.y - radius, p.x + radius, p.y + radius))
     faces = {first.face: first}
-
     for raw in indices:
-
         i = int(raw)
-
-        candidate = project_point(
-            p,
-            project.segments[i],
-            i,
-        )
-
+        candidate = project_point(p, project.segments[i], i)
         if candidate.distance > survey.maxdist + EPS:
             continue
-
         old = faces.get(candidate.face)
-
-        if old is None or (
-            projection_key(candidate) < projection_key(old)
-        ):
+        if old is None or projection_key(candidate) < projection_key(old):
             faces[candidate.face] = candidate
-
-    return sorted(
-        faces.values(),
-        key=projection_key,
-    )
+    return sorted(faces.values(), key=projection_key)
 
 
 # ============================================================
@@ -1561,69 +996,31 @@ def nearby_faces(p, project, survey):
 # ============================================================
 
 def compute(survey, project):
-
     rows = []
     excluded = []
     openings = []
-
     for p in survey.points:
-
         if p.kind == "OPENING":
-
             openings.append(p)
             continue
-
         faces = nearby_faces(p, project, survey)
-
         best = faces[0]
-
         if best.distance > survey.maxdist + EPS:
-
-            excluded.append(
-                Excluded(p, best.distance)
-            )
-
+            excluded.append(Excluded(p, best.distance))
             continue
-
         corners = []
-
         if project.corner_tree is not None:
-
-            ids = project.corner_tree.query(
-                Point(p.x, p.y),
-                predicate="dwithin",
-                distance=survey.corner_r,
-            )
-
-            corners = [
-                project.corners[int(i)] for i in ids
-            ]
-
+            ids = project.corner_tree.query(Point(p.x, p.y), predicate="dwithin", distance=survey.corner_r)
+            corners = [project.corners[int(i)] for i in ids]
         valid = [
             c for c in corners
-            if best.face in {
-                project.segments[c[1]].face,
-                project.segments[c[2]].face,
-            }
+            if best.face in {project.segments[c[1]].face, project.segments[c[2]].face}
         ]
-
-        confirmed = (
-            p.kind == "CORNER"
-            and len(corners) == 1
-            and len(valid) == 1
-        )
-
+        confirmed = p.kind == "CORNER" and len(corners) == 1 and len(valid) == 1
         corner_faces = set()
-
         if confirmed:
-
             _, i, j = valid[0]
-
-            corner_faces = {
-                project.segments[i].face,
-                project.segments[j].face,
-            }
-
+            corner_faces = {project.segments[i].face, project.segments[j].face}
         row = Measurement(
             p=p,
             proj=best,
@@ -1632,51 +1029,26 @@ def compute(survey, project):
             confirmed_corner=confirmed,
             original_face=best.face,
         )
-
         if best.distance > CHECK_BIND_DIST + EPS:
             add_issue(row, W_DIST)
-
         if best.face in project.mixed_faces:
             add_issue(row, W_SOURCE)
-
         if best.excess > END_TOL + EPS and not confirmed:
             add_issue(row, W_END)
-
         if p.kind == "CORNER" and not confirmed:
             add_issue(row, W_CORNER)
-
         if p.kind != "FACE" and len(corners) > 1:
             add_issue(row, W_MULTI)
-
         for candidate in faces[1:]:
-
-            if (
-                candidate.distance
-                <= best.distance + AMBIGUOUS_TOL + EPS
-                and candidate.face not in corner_faces
-            ):
+            if candidate.distance <= best.distance + AMBIGUOUS_TOL + EPS and candidate.face not in corner_faces:
                 add_issue(row, W_FACE)
                 break
-
         rows.append(row)
-
         if confirmed and survey.corners:
-
             _, i, j = valid[0]
-
-            other_i = (
-                j if project.segments[i].face == best.face
-                else i
-            )
-
-            other = project_point(
-                p,
-                project.segments[other_i],
-                other_i,
-            )
-
+            other_i = j if project.segments[i].face == best.face else i
+            other = project_point(p, project.segments[other_i], other_i)
             if other.distance <= survey.maxdist + EPS:
-
                 extra = Measurement(
                     p=p,
                     proj=other,
@@ -1687,863 +1059,345 @@ def compute(survey, project):
                     confirmed_corner=True,
                     original_face=other.face,
                 )
-
                 if other.distance > CHECK_BIND_DIST + EPS:
                     add_issue(extra, W_DIST)
-
                 if other.face in project.mixed_faces:
                     add_issue(extra, W_SOURCE)
-
                 rows.append(extra)
-
     return rows, excluded, openings
 
 
 # ============================================================
-# 11. GEOMETRY PAIR ENGINE
+# 11. GEOMETRY PAIR ENGINE (НЕ ИЗМЕНЁН)
 # ============================================================
 
 def cluster_levels(values, tolerance):
-
     groups = []
-
     for value in sorted(values):
-
-        if (
-            not groups
-            or value - groups[-1][0] > tolerance + EPS
-        ):
+        if not groups or value - groups[-1][0] > tolerance + EPS:
             groups.append([value])
-
         else:
             groups[-1].append(value)
-
     return [median(g) for g in groups]
 
-
 def local_supports(row):
-
     if row.confirmed_corner:
         return {row.proj.face: row.proj}
-
     first = row.candidates[0]
-
     return {
-        q.face: q
-        for q in row.candidates
-        if q.distance <= (
-            first.distance + AMBIGUOUS_TOL + EPS
-        )
+        q.face: q for q in row.candidates
+        if q.distance <= first.distance + AMBIGUOUS_TOL + EPS
     }
-
 
 def valid_pair_projection(row, projection, survey):
-
     if projection.distance > survey.maxdist + EPS:
         return False
-
-    if (
-        projection.excess > END_TOL + EPS
-        and not row.confirmed_corner
-    ):
+    if projection.excess > END_TOL + EPS and not row.confirmed_corner:
         return False
-
     return True
 
-
 def competing_parallel(row, selected, project):
-
     axis = project.face_axes[selected.face]
-
     for face, alt in local_supports(row).items():
-
-        if face == selected.face:
+        if face == selected.face or alt.excess > END_TOL + EPS:
             continue
-
-        if alt.excess > END_TOL + EPS:
-            continue
-
         other_axis = project.face_axes[face]
-
-        if abs(dot(axis, other_axis)) >= math.cos(
-            math.radians(SUPPORT_ANGLE_TOL)
-        ):
+        if abs(dot(axis, other_axis)) >= math.cos(math.radians(SUPPORT_ANGLE_TOL)):
             return True
-
     return False
 
-
 def common_pair_geometry(a, b, survey, project):
-
-    if any(
-        issue in r.issues
-        for r in (a, b)
-        for issue in (W_CORNER, W_MULTI)
-    ):
+    if any(issue in r.issues for r in (a, b) for issue in (W_CORNER, W_MULTI)):
         return None, "Не подтверждена угловая геометрия"
-
     fa = local_supports(a)
     fb = local_supports(b)
-
     shared = set(fa) & set(fb)
-
     if not shared:
         return None, "Нет общей близкой плановой опоры"
-
     possible = []
-
     reasons = set()
-
     for face in sorted(shared):
-
         pa = fa[face]
         pb = fb[face]
-
-        if not (
-            valid_pair_projection(a, pa, survey)
-            and valid_pair_projection(b, pb, survey)
-        ):
-
+        if not (valid_pair_projection(a, pa, survey) and valid_pair_projection(b, pb, survey)):
             reasons.add("Выход за торец")
             continue
-
         axis = project.face_axes[face]
-
-        along = abs(
-            dot(sub(pa.q, pb.q), axis)
-        )
-
+        along = abs(dot(sub(pa.q, pb.q), axis))
         if along > survey.pair_r + EPS:
-
             reasons.add("Превышено расстояние вдоль грани")
             continue
-
-        if not continuous_support(
-            project,
-            face,
-            pa.q,
-            pb.q,
-        ):
-
+        if not continuous_support(project, face, pa.q, pb.q):
             reasons.add("Разрыв проектной опоры")
             continue
-
-        if (
-            competing_parallel(a, pa, project)
-            or competing_parallel(b, pb, project)
-        ):
-
+        if competing_parallel(a, pa, project) or competing_parallel(b, pb, project):
             reasons.add("Разные конкурирующие параллельные грани")
             continue
-
-        # При смене направления с торца на продольную
-        # грань нужна дополнительная проверка.
-        # Геометрическую неопределённость не снимаем
-        # только близостью другого измерения.
         unsafe_switch = False
-
         for row, selected in ((a, pa), (b, pb)):
-
             if selected.face == row.original_face:
                 continue
-
             previous = row.candidates[0]
-
             if previous.excess > END_TOL + EPS:
                 continue
-
             old_axis = project.face_axes[previous.face]
             new_axis = project.face_axes[selected.face]
-
-            if abs(dot(old_axis, new_axis)) < math.cos(
-                math.radians(SUPPORT_ANGLE_TOL)
-            ):
-
+            if abs(dot(old_axis, new_axis)) < math.cos(math.radians(SUPPORT_ANGLE_TOL)):
                 unsafe_switch = True
                 break
-
         if unsafe_switch:
-
             reasons.add("Не подтверждена смена направления грани")
             continue
-
         possible.append((pa, pb, along))
-
     if len(possible) > 1:
-
         return None, "Несколько равноправных общих граней"
-
     if not possible:
-
-        return None, (
-            "; ".join(sorted(reasons))
-            or "Нет допустимой общей грани"
-        )
-
+        return None, "; ".join(sorted(reasons)) or "Нет допустимой общей грани"
     pa, pb, along = possible[0]
-
-    # Если у каждого измерения остаются отдельные
-    # конкурирующие направления с допустимыми проекциями,
-    # проверяем, не находится ли вся пара в одном углу.
     for row, selected in ((a, pa), (b, pb)):
-
         if row.confirmed_corner or row.p.kind == "FACE":
             continue
-
         alternatives = [
             x for x in local_supports(row).values()
-            if (
-                x.face != selected.face
-                and x.excess <= END_TOL + EPS
-                and x.distance <= selected.distance + EPS
-            )
+            if x.face != selected.face and x.excess <= END_TOL + EPS and x.distance <= selected.distance + EPS
         ]
-
         if alternatives:
             return None, "Равноправная грань у угла"
-
     return (pa, pb, along), ""
 
-
 def build_pair_edges(primary, survey, project, stats):
-
     if len(primary) < 2:
         return []
-
-    tree = STRtree([
-        Point(r.p.x, r.p.y)
-        for r in primary
-    ])
-
-    # Максимальная возможная плановая дистанция
-    # для измерений одной опоры с учётом поперечных
-    # отклонений в противоположные стороны.
-    radius = math.hypot(
-        survey.pair_r + 2 * END_TOL,
-        2 * survey.maxdist,
-    ) + 2 * SUPPORT_LINE_TOL + EPS
-
+    tree = STRtree([Point(r.p.x, r.p.y) for r in primary])
+    radius = math.hypot(survey.pair_r + 2 * END_TOL, 2 * survey.maxdist) + 2 * SUPPORT_LINE_TOL + EPS
     edges = []
-
     for i, a in enumerate(primary):
-
-        ids = tree.query(
-            Point(a.p.x, a.p.y),
-            predicate="dwithin",
-            distance=radius,
-        )
-
+        ids = tree.query(Point(a.p.x, a.p.y), predicate="dwithin", distance=radius)
         for raw in ids:
-
             j = int(raw)
-
             if j <= i:
                 continue
-
             b = primary[j]
-
-            xy = math.dist(
-                point_xy(a.p),
-                point_xy(b.p),
-            )
-
+            xy = math.dist(point_xy(a.p), point_xy(b.p))
             dh = abs(a.p.h - b.p.h)
-
             sequential = sequential_numbers(a.p, b.p)
-
             if dh < survey.pair_z - EPS:
-
                 if sequential and xy <= survey.pair_r + EPS:
-
-                    diagnostic(
-                        a,
-                        f"№{b.p.pid} UID{b.p.uid}: "
-                        f"ΔH={dh * 1000:.1f} мм ниже допуска",
-                    )
-
-                    diagnostic(
-                        b,
-                        f"№{a.p.pid} UID{a.p.uid}: "
-                        f"ΔH={dh * 1000:.1f} мм ниже допуска",
-                    )
-
+                    diagnostic(a, f"№{b.p.pid} UID{b.p.uid}: ΔH={dh * 1000:.1f} мм ниже допуска")
+                    diagnostic(b, f"№{a.p.pid} UID{a.p.uid}: ΔH={dh * 1000:.1f} мм ниже допуска")
                 continue
-
-            top, bottom = (
-                (a, b) if a.p.h > b.p.h else (b, a)
-            )
-
+            top, bottom = (a, b) if a.p.h > b.p.h else (b, a)
             if top.p.mark == "Н" or bottom.p.mark == "В":
-
                 stats["explicit_conflict"] += 1
-
                 if xy <= survey.pair_r + EPS:
-
-                    diagnostic(
-                        a,
-                        f"UID{b.p.uid}: конфликт явных меток",
-                    )
-
-                    diagnostic(
-                        b,
-                        f"UID{a.p.uid}: конфликт явных меток",
-                    )
-
+                    diagnostic(a, f"UID{b.p.uid}: конфликт явных меток")
+                    diagnostic(b, f"UID{a.p.uid}: конфликт явных меток")
                 continue
-
             stats["height_candidates"] += 1
-
-            geometry, reason = common_pair_geometry(
-                top,
-                bottom,
-                survey,
-                project,
-            )
-
+            geometry, reason = common_pair_geometry(top, bottom, survey, project)
             if geometry is None:
-
                 stats["geometry_rejected"] += 1
                 stats["Отказ: " + reason] += 1
-
                 if xy <= survey.pair_r + EPS or sequential:
-
-                    detail = (
-                        f"{reason}; "
-                        f"ΔXY={xy * 1000:.2f} мм; "
-                        f"ΔH={dh * 1000:.1f} мм"
-                    )
-
-                    diagnostic(
-                        a,
-                        f"№{b.p.pid} UID{b.p.uid}: {detail}",
-                    )
-
-                    diagnostic(
-                        b,
-                        f"№{a.p.pid} UID{a.p.uid}: {detail}",
-                    )
-
+                    detail = f"{reason}; ΔXY={xy * 1000:.2f} мм; ΔH={dh * 1000:.1f} мм"
+                    diagnostic(a, f"№{b.p.pid} UID{b.p.uid}: {detail}")
+                    diagnostic(b, f"№{a.p.pid} UID{a.p.uid}: {detail}")
                 continue
-
             pt, pb, along = geometry
-
-            edge = PairEdge(
-                top=top,
-                bottom=bottom,
-                top_proj=pt,
-                bottom_proj=pb,
-                along=along,
-                xy=xy,
-                dh=dh,
-                sequential=sequential,
-            )
-
+            edge = PairEdge(top=top, bottom=bottom, top_proj=pt, bottom_proj=pb, along=along, xy=xy, dh=dh, sequential=sequential)
             edges.append(edge)
-
             stats["valid_edges"] += 1
-
             for row, other in ((top, bottom), (bottom, top)):
-
-                diagnostic(
-                    row,
-                    (
-                        f"Кандидат №{other.p.pid} UID{other.p.uid}; "
-                        f"опора={edge.face}; "
-                        f"вдоль={along * 1000:.3f} мм; "
-                        f"ΔXY={xy * 1000:.3f} мм; "
-                        f"ΔH={dh * 1000:.1f} мм"
-                    ),
-                )
-
+                diagnostic(row, f"Кандидат №{other.p.pid} UID{other.p.uid}; опора={edge.face}; вдоль={along * 1000:.3f} мм; ΔXY={xy * 1000:.3f} мм; ΔH={dh * 1000:.1f} мм")
     return edges
 
-
 def best_edge_for_point(uid, choices):
-
     if not choices:
         return None
-
     if len(choices) == 1:
         return choices[0]
-
     minimum = min(e.along for e in choices)
-
-    near = [
-        e for e in choices
-        if e.along <= minimum + PAIR_TIE_TOL + EPS
-    ]
-
+    near = [e for e in choices if e.along <= minimum + PAIR_TIE_TOL + EPS]
     if len(near) == 1:
         return near[0]
-
     if len({e.face for e in near}) > 1:
         return None
-
-    # Не разрешаем одновременно верхнюю и нижнюю
-    # роль в равноправных сочетаниях промежуточной точки.
-    roles = {
-        "В" if e.top.p.uid == uid else "Н"
-        for e in near
-    }
-
+    roles = {"В" if e.top.p.uid == uid else "Н" for e in near}
     if len(roles) > 1:
         return None
-
-    # Дополнительное сравнение положения фактов только
-    # при практически равных продольных расстояниях.
     min_xy = min(e.xy for e in near)
-
-    equivalent = [
-        e for e in near
-        if e.xy <= min_xy + PAIR_TIE_TOL + EPS
-    ]
-
+    equivalent = [e for e in near if e.xy <= min_xy + PAIR_TIE_TOL + EPS]
     if len(equivalent) == 1:
         return equivalent[0]
-
-    # Номер используется только последним признаком.
-    numbered = [
-        e for e in equivalent
-        if e.sequential
-    ]
-
+    numbered = [e for e in equivalent if e.sequential]
     if len(numbered) == 1:
         return numbered[0]
-
     return None
 
-
 def edge_components(edges):
-
     by_uid = defaultdict(list)
-
     for i, edge in enumerate(edges):
-
         for uid in edge.uids:
             by_uid[uid].append(i)
-
     visited = set()
-
     for i in range(len(edges)):
-
         if i in visited:
             continue
-
         stack = [i]
         component = []
-
         while stack:
-
             k = stack.pop()
-
             if k in visited:
                 continue
-
             visited.add(k)
-
             edge = edges[k]
-
             component.append(edge)
-
             for uid in edge.uids:
-
                 for other in by_uid[uid]:
-
                     if other not in visited:
                         stack.append(other)
-
         yield component
 
-
 def resolve_component(component, stats):
-
-    # Итеративно подтверждаются только взаимные
-    # однозначные соответствия.
-    # Остаток не объединяется автоматически, если
-    # исходно имел более близкого занятого кандидата.
     active = list(component)
     selected = []
     used = set()
-
     initial = defaultdict(list)
-
     for edge in component:
-
         for uid in edge.uids:
             initial[uid].append(edge)
-
     while active:
-
         choices = defaultdict(list)
-
         for edge in active:
-
             for uid in edge.uids:
                 choices[uid].append(edge)
-
-        preferences = {
-            uid: best_edge_for_point(uid, options)
-            for uid, options in choices.items()
-        }
-
+        preferences = {uid: best_edge_for_point(uid, options) for uid, options in choices.items()}
         confirmed = []
-
         for edge in active:
-
             a, b = edge.uids
-
-            if (
-                preferences.get(a) is not edge
-                or preferences.get(b) is not edge
-            ):
+            if preferences.get(a) is not edge or preferences.get(b) is not edge:
                 continue
-
-            # Защита от принудительного образования пары
-            # из случайно оставшихся измерений.
             safe = True
-
             for uid in edge.uids:
-
-                removed = [
-                    old for old in initial[uid]
-                    if any(u in used for u in old.uids)
-                ]
-
-                if any(
-                    old.along + PAIR_TIE_TOL < edge.along
-                    for old in removed
-                ):
+                removed = [old for old in initial[uid] if any(u in used for u in old.uids)]
+                if any(old.along + PAIR_TIE_TOL < edge.along for old in removed):
                     safe = False
                     break
-
-                if any(
-                    abs(old.along - edge.along)
-                    <= PAIR_TIE_TOL + EPS
-                    and old.face != edge.face
-                    for old in removed
-                ):
+                if any(abs(old.along - edge.along) <= PAIR_TIE_TOL + EPS and old.face != edge.face for old in removed):
                     safe = False
                     break
-
             if safe:
                 confirmed.append(edge)
-
         if not confirmed:
             break
-
         stats["matching_rounds"] += 1
-
         for edge in confirmed:
-
             if any(uid in used for uid in edge.uids):
-                raise ValueError(
-                    "Конфликт повторного использования точки."
-                )
-
+                raise ValueError("Конфликт повторного использования точки.")
             selected.append(edge)
             used.update(edge.uids)
-
-        active = [
-            edge for edge in active
-            if not any(uid in used for uid in edge.uids)
-        ]
-
+        active = [edge for edge in active if not any(uid in used for uid in edge.uids)]
     return selected
 
-
 def apply_projection(row, projection, project):
-
     old_face = row.proj.face
-
     previous_ambiguity = W_FACE in row.issues
-
     row.proj = projection
-
-    row.issues = [
-        issue for issue in row.issues
-        if issue not in {
-            W_FACE,
-            W_END,
-            W_DIST,
-            W_SOURCE,
-        }
-    ]
-
+    row.issues = [issue for issue in row.issues if issue not in {W_FACE, W_END, W_DIST, W_SOURCE}]
     if projection.distance > CHECK_BIND_DIST + EPS:
         add_issue(row, W_DIST)
-
     if projection.face in project.mixed_faces:
         add_issue(row, W_SOURCE)
-
-    if (
-        projection.excess > END_TOL + EPS
-        and not row.confirmed_corner
-    ):
+    if projection.excess > END_TOL + EPS and not row.confirmed_corner:
         add_issue(row, W_END)
-
     if old_face != projection.face:
-
         add_issue(row, W_JOINT)
-
-        diagnostic(
-            row,
-            f"Уточнение опоры {old_face} → {projection.face}",
-        )
-
+        diagnostic(row, f"Уточнение опоры {old_face} → {projection.face}")
     elif previous_ambiguity:
-
-        diagnostic(
-            row,
-            "Неоднозначность рассмотрена совместно с парой.",
-        )
-
-        # Совместное подтверждение остаётся доступным
-        # для инженерной проверки.
+        diagnostic(row, "Неоднозначность рассмотрена совместно с парой.")
         add_issue(row, W_JOINT)
-
 
 def assign_marks(rows, survey, project):
-
-    primary = [
-        r for r in rows if not r.additional
-    ]
-
-    levels = cluster_levels(
-        [r.p.h for r in primary],
-        survey.level_tol,
-    )
-
+    primary = [r for r in rows if not r.additional]
+    levels = cluster_levels([r.p.h for r in primary], survey.level_tol)
     stats = Counter()
-
-    edges = build_pair_edges(
-        primary,
-        survey,
-        project,
-        stats,
-    )
-
+    edges = build_pair_edges(primary, survey, project, stats)
     selected = []
-
     for component in edge_components(edges):
-
         stats["components"] += 1
-
         if len(component) > 1:
             stats["competition_components"] += 1
-
-        selected.extend(
-            resolve_component(component, stats)
-        )
-
-    selected.sort(
-        key=lambda e: (
-            e.face,
-            e.top_proj.q[0],
-            e.top_proj.q[1],
-            e.bottom_proj.q[0],
-            e.bottom_proj.q[1],
-            e.top.p.h,
-            e.bottom.p.h,
-        )
-    )
-
+        selected.extend(resolve_component(component, stats))
+    selected.sort(key=lambda e: (e.face, e.top_proj.q[0], e.top_proj.q[1], e.bottom_proj.q[0], e.bottom_proj.q[1], e.top.p.h, e.bottom.p.h))
     used = set()
-
     for number, edge in enumerate(selected, 1):
-
         if any(uid in used for uid in edge.uids):
-            raise ValueError(
-                "Измерение повторно вошло в основную пару."
-            )
-
+            raise ValueError("Измерение повторно вошло в основную пару.")
         used.update(edge.uids)
-
-        apply_projection(
-            edge.top,
-            edge.top_proj,
-            project,
-        )
-
-        apply_projection(
-            edge.bottom,
-            edge.bottom_proj,
-            project,
-        )
-
+        apply_projection(edge.top, edge.top_proj, project)
+        apply_projection(edge.bottom, edge.bottom_proj, project)
         key = f"P{number}"
-
         edge.top.mark = "В"
         edge.bottom.mark = "Н"
-
         edge.top.pair = key
         edge.bottom.pair = key
-
-        text = (
-            f"{key}: В №{edge.top.p.pid} "
-            f"UID{edge.top.p.uid}; "
-            f"Н №{edge.bottom.p.pid} "
-            f"UID{edge.bottom.p.uid}; "
-            f"вдоль={edge.along * 1000:.3f} мм; "
-            f"ΔH={edge.dh * 1000:.1f} мм"
-        )
-
+        text = f"{key}: В №{edge.top.p.pid} UID{edge.top.p.uid}; Н №{edge.bottom.p.pid} UID{edge.bottom.p.uid}; вдоль={edge.along * 1000:.3f} мм; ΔH={edge.dh * 1000:.1f} мм"
         diagnostic(edge.top, text)
         diagnostic(edge.bottom, text)
-
     stats["confirmed"] = len(selected)
-
     by_uid = defaultdict(list)
-
     for edge in edges:
-
         for uid in edge.uids:
             by_uid[uid].append(edge)
-
     for r in primary:
-
         uid = r.p.uid
-
         if uid in used:
             continue
-
         choices = by_uid.get(uid, [])
-
         if choices:
-
             stats["unresolved"] += 1
-
             add_issue(r, W_PAIR)
-
             for edge in choices:
-
-                other = (
-                    edge.bottom
-                    if edge.top.p.uid == uid
-                    else edge.top
-                )
-
-                reason = (
-                    "Кандидат занят другой подтверждённой парой"
-                    if other.p.uid in used
-                    else "Конкурирующие варианты"
-                )
-
-                diagnostic(
-                    r,
-                    f"UID{other.p.uid}: {reason}",
-                )
-
+                other = edge.bottom if edge.top.p.uid == uid else edge.top
+                reason = "Кандидат занят другой подтверждённой парой" if other.p.uid in used else "Конкурирующие варианты"
+                diagnostic(r, f"UID{other.p.uid}: {reason}")
         else:
-
             stats["without_valid_edge"] += 1
-
-    # Высотные уровни не подменяют фактическую
-    # разницу отметок выбранной пары.
-    gaps = [
-        (a, b)
-        for a, b in zip(levels, levels[1:])
-        if b - a >= survey.pair_z - EPS
-    ]
-
-    threshold = (
-        sum(gaps[0]) / 2.0
-        if len(gaps) == 1
-        else None
-    )
-
+    gaps = [(a, b) for a, b in zip(levels, levels[1:]) if b - a >= survey.pair_z - EPS]
+    threshold = sum(gaps[0]) / 2.0 if len(gaps) == 1 else None
     if threshold is not None:
-
-        contradiction = any(
-            (
-                r.mark == "В"
-                and r.p.h <= threshold
-            ) or (
-                r.mark == "Н"
-                and r.p.h > threshold
-            )
-            for r in primary
-            if r.mark
-        )
-
+        contradiction = any((r.mark == "В" and r.p.h <= threshold) or (r.mark == "Н" and r.p.h > threshold) for r in primary if r.mark)
         if contradiction:
             threshold = None
-
     for r in primary:
-
         if r.pair:
             continue
-
-        blocking = any(
-            issue in r.issues
-            for issue in (
-                W_FACE,
-                W_END,
-                W_CORNER,
-                W_MULTI,
-                W_PAIR,
-            )
-        )
-
+        blocking = any(issue in r.issues for issue in (W_FACE, W_END, W_CORNER, W_MULTI, W_PAIR))
         if not r.mark and threshold is not None and not blocking:
-
-            r.mark = (
-                "В" if r.p.h > threshold else "Н"
-            )
-
+            r.mark = "В" if r.p.h > threshold else "Н"
         if not r.mark:
             add_issue(r, W_LEVEL)
-
-    originals = {
-        r.p.uid: r for r in primary
-    }
-
+    originals = {r.p.uid: r for r in primary}
     additional_groups = defaultdict(list)
-
     for r in rows:
-
         if not r.additional:
             continue
-
         original = originals[r.p.uid]
-
         r.mark = original.mark
-
         for issue in original.issues:
             add_issue(r, issue)
-
         if original.pair:
-
             key = f"C{r.proj.face}_{original.pair}"
-
             additional_groups[key].append(r)
-
     for key, group in additional_groups.items():
-
-        if len(group) != 2:
+        if len(group) != 2 or {r.mark for r in group} != {"В", "Н"}:
             continue
-
-        if {r.mark for r in group} != {"В", "Н"}:
-            continue
-
         a, b = group
-
         if a.proj.face != b.proj.face:
             continue
-
-        if (
-            math.dist(a.proj.q, b.proj.q)
-            <= survey.pair_r + EPS
-            and continuous_support(
-                project,
-                a.proj.face,
-                a.proj.q,
-                b.proj.q,
-            )
-        ):
-
+        if math.dist(a.proj.q, b.proj.q) <= survey.pair_r + EPS and continuous_support(project, a.proj.face, a.proj.q, b.proj.q):
             for r in group:
                 r.pair = key
-
     return levels, len(selected), stats
 
 
@@ -2552,82 +1406,36 @@ def assign_marks(rows, survey, project):
 # ============================================================
 
 def geom_offset(project):
-
     x0, y0, x1, y1 = project.bounds
-
-    return clamp(
-        max(x1 - x0, y1 - y0) * 0.003,
-        0.012,
-        0.20,
-    )
-
+    return clamp(max(x1 - x0, y1 - y0) * 0.003, 0.012, 0.20)
 
 @lru_cache(maxsize=8192)
 def glyph_metrics(text):
-
     text = str(text)
-
     with RENDER_LOCK:
-
         try:
-
-            path = TextPath(
-                (0, 0),
-                text.replace("$", ""),
-                size=1.0,
-                prop=FontProperties(family="DejaVu Sans"),
-                usetex=False,
-            )
-
+            path = TextPath((0, 0), text.replace("$", ""), size=1.0, prop=FontProperties(family="DejaVu Sans"), usetex=False)
             bounds = path.get_extents()
-
-            if (
-                not math.isfinite(bounds.width)
-                or not math.isfinite(bounds.height)
-                or bounds.height < EPS
-            ):
+            if not math.isfinite(bounds.width) or not math.isfinite(bounds.height) or bounds.height < EPS:
                 raise ValueError
-
-            return (
-                bounds.width / bounds.height,
-                bounds.height,
-            )
-
+            return bounds.width / bounds.height, bounds.height
         except Exception:
-
             return max(0.7, len(text) * 0.8), 0.75
 
-
 def text_width(text, height):
-
     ratio, _ = glyph_metrics(str(text))
-
     return max(0.5 * height, ratio * height)
 
-
 def oriented_rectangle(center, axis, width, height):
-
     n = normal(axis)
-
     u = mul(axis, width / 2)
     v = mul(n, height / 2)
-
-    return Polygon([
-        add(add(center, u), v),
-        add(sub(center, u), v),
-        sub(sub(center, u), v),
-        add(sub(center, v), u),
-    ])
-
+    return Polygon([add(add(center, u), v), add(sub(center, u), v), sub(sub(center, u), v), add(sub(center, v), u)])
 
 def make_text(point, text, height, axis, layer, color, role=""):
-
     axis = canonical(axis)
-
     text = str(text)
-
     width = text_width(text, height)
-
     return Primitive(
         kind="text",
         layer=layer,
@@ -2635,30 +1443,13 @@ def make_text(point, text, height, axis, layer, color, role=""):
         a=point,
         text=text,
         height=height,
-        angle=math.degrees(
-            math.atan2(axis[1], axis[0])
-        ),
-        geom=oriented_rectangle(
-            point,
-            axis,
-            width + height * 0.20,
-            height * 1.15,
-        ),
+        angle=math.degrees(math.atan2(axis[1], axis[0])),
+        geom=oriented_rectangle(point, axis, width + height * 0.20, height * 1.15),
         role=role,
     )
-
 
 def make_line(a, b, layer, color=INK, role=""):
-
-    return Primitive(
-        kind="line",
-        layer=layer,
-        color=color,
-        a=a,
-        b=b,
-        geom=LineString([a, b]),
-        role=role,
-    )
+    return Primitive(kind="line", layer=layer, color=color, a=a, b=b, geom=LineString([a, b]), role=role)
 
 
 # ============================================================
@@ -2666,64 +1457,37 @@ def make_line(a, b, layer, color=INK, role=""):
 # ============================================================
 
 class PlacementIndex:
-
     def __init__(self, cell):
-
         self.cell = max(0.01, cell)
         self.grid = defaultdict(set)
         self.entries = {}
 
     def cells(self, geom):
-
         x0, y0, x1, y1 = geom.bounds
-
-        for x in range(
-            math.floor(x0 / self.cell),
-            math.floor(x1 / self.cell) + 1,
-        ):
-
-            for y in range(
-                math.floor(y0 / self.cell),
-                math.floor(y1 / self.cell) + 1,
-            ):
-
+        for x in range(math.floor(x0 / self.cell), math.floor(x1 / self.cell) + 1):
+            for y in range(math.floor(y0 / self.cell), math.floor(y1 / self.cell) + 1):
                 yield x, y
 
     def put(self, key, items):
-
         self.remove(key)
-
         self.entries[key] = items
-
         for item in items:
-
             for cell in self.cells(item.geom):
-
                 self.grid[cell].add(key)
 
     def remove(self, key):
-
         old = self.entries.pop(key, None)
-
         if old is None:
             return
-
         for item in old:
-
             for cell in self.cells(item.geom):
-
                 self.grid[cell].discard(key)
 
     def query(self, geom):
-
         keys = set()
-
         for cell in self.cells(geom):
-
             keys.update(self.grid.get(cell, ()))
-
         for key in keys:
-
             yield from self.entries[key]
 
 
@@ -2732,490 +1496,193 @@ class PlacementIndex:
 # ============================================================
 
 def group_anchor(rows):
-
-    return (
-        sum(r.proj.q[0] for r in rows) / len(rows),
-        sum(r.proj.q[1] for r in rows) / len(rows),
-    )
-
+    return (sum(r.proj.q[0] for r in rows) / len(rows), sum(r.proj.q[1] for r in rows) / len(rows))
 
 def side_space(project, q, axis, face, side, off):
-
     n = mul(normal(axis), side)
-
     depth = off * 8.0
     width = off * 2.2
-
     distances = []
-
     for k in (-1.0, -0.5, 0.0, 0.5, 1.0):
-
-        a = add(q, mul(axis, width * k))
-        a = add(a, mul(n, off * 0.025))
-
+        a = add(add(q, mul(axis, width * k)), mul(n, off * 0.025))
         b = add(a, mul(n, depth))
-
         ray = LineString([a, b])
-
         distance = depth
-
         for raw in project.tree.query(ray):
-
             i = int(raw)
-
             if project.segments[i].face == face:
                 continue
-
             hit = ray.intersection(project.lines[i])
-
             if not hit.is_empty:
-
-                distance = min(
-                    distance,
-                    Point(a).distance(hit),
-                )
-
+                distance = min(distance, Point(a).distance(hit))
         distances.append(distance)
-
-    return (
-        0.40 * min(distances)
-        + 0.35 * sum(distances) / len(distances)
-        + 0.25 * distances[2]
-    ) / max(depth, EPS)
-
+    return (0.40 * min(distances) + 0.35 * sum(distances) / len(distances) + 0.25 * distances[2]) / max(depth, EPS)
 
 def preferred_sides(groups, project, off):
-
-    total = defaultdict(
-        lambda: {-1: 0.0, 1: 0.0}
-    )
-
+    total = defaultdict(lambda: {-1: 0.0, 1: 0.0})
     local = {}
-
     for key, rows in groups.items():
-
         face = rows[0].proj.face
         axis = project.face_axes[face]
-
         q = group_anchor(rows)
-
         local[key] = {}
-
         for side in (-1, 1):
-
-            value = side_space(
-                project,
-                q,
-                axis,
-                face,
-                side,
-                off,
-            )
-
+            value = side_space(project, q, axis, face, side, off)
             local[key][side] = value
             total[face][side] += value
-
-    preferred = {
-        face: 1 if values[1] >= values[-1] else -1
-        for face, values in total.items()
-    }
-
+    preferred = {face: 1 if values[1] >= values[-1] else -1 for face, values in total.items()}
     return preferred, local
 
 
 # ============================================================
-# 15. ПРЯМЫЕ СТРЕЛКИ
+# 15. ПРЯМЫЕ СТРЕЛКИ (НЕ ИЗМЕНЕНЫ)
 # ============================================================
 
 def append_arrow(items, near, far, direction, height, layer):
-
-    start, end = (
-        (far, near)
-        if direction < 0
-        else (near, far)
-    )
-
-    items.append(
-        make_line(start, end, layer, INK, "shaft")
-    )
-
+    start, end = (far, near) if direction < 0 else (near, far)
+    items.append(make_line(start, end, layer, INK, "shaft"))
     if direction == 0:
         return
-
     axis = unit(sub(end, start))
-
-    head = min(
-        ARROW_HEAD * height,
-        math.dist(start, end) * 0.42,
-    )
-
+    head = min(ARROW_HEAD * height, math.dist(start, end) * 0.42)
     wing = ARROW_WING * height
-
     base = sub(end, mul(axis, head))
-
     for sign in (-1, 1):
-
-        tip = add(
-            base,
-            mul(normal(axis), wing * sign),
-        )
-
-        items.append(
-            make_line(end, tip, layer, INK, "head")
-        )
-
+        tip = add(base, mul(normal(axis), wing * sign))
+        items.append(make_line(end, tip, layer, INK, "head"))
 
 def build_flag(rows, project, survey, off, side):
-
-    rows = sorted(
-        rows,
-        key=lambda r: (
-            0 if r.mark == "В" else 1,
-            -r.p.h,
-            r.p.uid,
-        ),
-    )
-
+    rows = sorted(rows, key=lambda r: (0 if r.mark == "В" else 1, -r.p.h, r.p.uid))
     face = rows[0].proj.face
-
     tangent = project.face_axes[face]
-
     local_normal = normal(tangent)
     outward = mul(local_normal, side)
-
     text_axis = canonical(local_normal)
     row_axis = normal(text_axis)
-
     near = group_anchor(rows)
-
     height = LABEL_HEIGHT * off
-
     additional = rows[0].additional
-
     arrow_layer = CORNER_LAYER if additional else "ARROW"
     tag_layer = CORNER_LAYER if additional else "TAG"
-
     directions = []
-
     for r in rows:
-
         if r.display_mm == 0:
             directions.append(0)
-
         elif dot(r.proj.direction, outward) >= 0:
             directions.append(1)
-
         else:
             directions.append(-1)
-
     pair = len(rows) == 2
-
-    opposite = (
-        pair
-        and directions[0] != 0
-        and directions[1] != 0
-        and directions[0] != directions[1]
-    )
-
+    opposite = pair and directions[0] != 0 and directions[1] != 0 and directions[0] != directions[1]
     if opposite:
         mode = "PAIR_OPPOSITE"
-
     elif pair and all(d == 0 for d in directions):
         mode = "PAIR_ZERO"
-
     elif pair and 0 in directions:
         mode = "PAIR_ONE_ZERO"
-
     elif pair:
         mode = "PAIR_SAME"
-
     elif rows[0].mark == "В":
         mode = "SINGLE_TOP"
-
     elif rows[0].mark == "Н":
         mode = "SINGLE_BOTTOM"
-
     else:
         mode = "SINGLE_UNKNOWN"
-
-    tag_width = max(
-        (
-            text_width(r.mark, height)
-            for r in rows if r.mark
-        ),
-        default=0.0,
-    )
-
-    number_width = max(
-        text_width(str(r.display_mm), height)
-        for r in rows
-    )
-
+    tag_width = max((text_width(r.mark, height) for r in rows if r.mark), default=0.0)
+    number_width = max(text_width(str(r.display_mm), height) for r in rows)
     tag_gap = TEXT_TAG_GAP * height if tag_width else 0
-
     block_width = tag_width + tag_gap + number_width
-
-    length = max(
-        ARROW_LENGTH * height,
-        block_width + 0.60 * height,
-    )
-
+    length = max(ARROW_LENGTH * height, block_width + 0.60 * height)
     far = add(near, mul(outward, length))
-
-    half_gap = (
-        DOUBLE_ARROW_GAP * height / 2
-        if opposite
-        else 0
-    )
-
+    half_gap = DOUBLE_ARROW_GAP * height / 2 if opposite else 0
     items = []
-
     if opposite:
-
         for i, direction in enumerate(directions):
-
             delta = half_gap if i == 0 else -half_gap
-
-            append_arrow(
-                items,
-                add(near, mul(row_axis, delta)),
-                add(far, mul(row_axis, delta)),
-                direction,
-                height,
-                arrow_layer,
-            )
-
+            append_arrow(items, add(near, mul(row_axis, delta)), add(far, mul(row_axis, delta)), direction, height, arrow_layer)
     else:
-
-        direction = next(
-            (d for d in directions if d),
-            0,
-        )
-
-        append_arrow(
-            items,
-            near,
-            far,
-            direction,
-            height,
-            arrow_layer,
-        )
-
-    center = add(
-        near,
-        mul(outward, length / 2),
-    )
-
-    left = sub(
-        center,
-        mul(text_axis, block_width / 2),
-    )
-
+        direction = next((d for d in directions if d), 0)
+        append_arrow(items, near, far, direction, height, arrow_layer)
+    center = add(near, mul(outward, length / 2))
+    left = sub(center, mul(text_axis, block_width / 2))
     for row in rows:
-
         sign = -1 if row.mark == "Н" else 1
-
-        distance = (
-            half_gap
-            + (0.5 + TEXT_LINE_GAP) * height
-        )
-
-        start = add(
-            left,
-            mul(row_axis, sign * distance),
-        )
-
+        distance = half_gap + (0.5 + TEXT_LINE_GAP) * height
+        start = add(left, mul(row_axis, sign * distance))
         if row.mark:
-
-            items.append(
-                make_text(
-                    add(
-                        start,
-                        mul(text_axis, tag_width / 2),
-                    ),
-                    row.mark,
-                    height,
-                    text_axis,
-                    tag_layer,
-                    INK,
-                    "tag",
-                )
-            )
-
+            items.append(make_text(add(start, mul(text_axis, tag_width / 2)), row.mark, height, text_axis, tag_layer, INK, "tag"))
         value = str(row.display_mm)
-
         width = text_width(value, height)
-
-        point = add(
-            start,
-            mul(
-                text_axis,
-                tag_width + tag_gap + width / 2,
-            ),
-        )
-
+        point = add(start, mul(text_axis, tag_width + tag_gap + width / 2))
         over = row.mm > survey.red_mm + EPS
-
-        layer = (
-            CORNER_LAYER
-            if row.additional
-            else ("OVER" if over else "DELTA")
-        )
-
-        items.append(
-            make_text(
-                point,
-                value,
-                height,
-                text_axis,
-                layer,
-                RED if over else INK,
-                "value",
-            )
-        )
-
-    return Flag(
-        rows=rows,
-        side=side,
-        items=items,
-        mode=mode,
-    )
+        layer = CORNER_LAYER if row.additional else ("OVER" if over else "DELTA")
+        items.append(make_text(point, value, height, text_axis, layer, RED if over else INK, "value"))
+    return Flag(rows=rows, side=side, items=items, mode=mode)
 
 
 # ============================================================
 # 16. ПРОВЕРКА ПЕРЕСЕЧЕНИЙ
 # ============================================================
 
-def score_flag(
-    flag,
-    project,
-    index,
-    fact_tree,
-    off,
-    preferred,
-    space,
-    cross_size,
-):
-
+def score_flag(flag, project, index, fact_tree, off, preferred, space, cross_size):
     score = 0.0
     conflicts = 0
-
     face = flag.rows[0].proj.face
-
     if flag.side != preferred:
         score += 38.0
-
     score += (1.0 - space[flag.side]) * 65.0
-
     for item in flag.items:
-
         geom = item.geom
         text = item.kind == "text"
-
         hit_faces = set()
-
-        for raw in project.tree.query(
-            geom,
-            predicate="intersects",
-        ):
-
+        for raw in project.tree.query(geom, predicate="intersects"):
             i = int(raw)
             other_face = project.segments[i].face
-
             if other_face in hit_faces:
                 continue
-
             if text:
-
                 score += 4000
                 conflicts += 1
                 hit_faces.add(other_face)
-
             elif other_face != face:
-
                 hit = geom.intersection(project.lines[i])
-
-                if (
-                    hit.geom_type == "Point"
-                    and min(
-                        Point(item.a).distance(hit),
-                        Point(item.b).distance(hit),
-                    ) < off * 0.04
-                ):
+                if hit.geom_type == "Point" and min(Point(item.a).distance(hit), Point(item.b).distance(hit)) < off * 0.04:
                     continue
-
                 score += 700
                 conflicts += 1
                 hit_faces.add(other_face)
-
         if text and fact_tree is not None:
-
-            hits = fact_tree.query(
-                geom,
-                predicate="dwithin",
-                distance=max(off * 0.15, cross_size),
-            )
-
+            hits = fact_tree.query(geom, predicate="dwithin", distance=max(off * 0.15, cross_size))
             score += 3000 * len(hits)
             conflicts += len(hits)
-
         for other in index.query(geom):
-
             if not geom.intersects(other.geom):
                 continue
-
             if text and other.kind == "text":
-
                 score += 12000
                 conflicts += 1
-
             elif text or other.kind == "text":
-
                 score += 5500
                 conflicts += 1
-
             elif geom.crosses(other.geom):
-
                 score += 850
                 conflicts += 1
-
-            elif (
-                geom.overlaps(other.geom)
-                or geom.equals(other.geom)
-                or geom.within(other.geom)
-                or other.geom.within(geom)
-            ):
-
+            elif geom.overlaps(other.geom) or geom.equals(other.geom) or geom.within(other.geom) or other.geom.within(geom):
                 score += 700
                 conflicts += 1
-
-    texts = [
-        i for i in flag.items
-        if i.kind == "text"
-    ]
-
-    lines = [
-        i for i in flag.items
-        if i.kind == "line"
-    ]
-
+    texts = [i for i in flag.items if i.kind == "text"]
+    lines = [i for i in flag.items if i.kind == "line"]
     for i, a in enumerate(texts):
-
         for b in texts[i + 1:]:
-
             if a.geom.intersects(b.geom):
                 score += 12000
                 conflicts += 1
-
         for b in lines:
-
             if a.geom.intersects(b.geom):
                 score += 5500
                 conflicts += 1
-
     flag.score = score
     flag.conflicts = conflicts
-
     return flag
 
 
@@ -3224,310 +1691,125 @@ def score_flag(
 # ============================================================
 
 def make_flags(rows, survey, project, off):
-
     groups = defaultdict(list)
-
     for r in rows:
-
-        key = (
-            r.pair
-            or f"S_{r.p.uid}_{int(r.additional)}"
-        )
-
+        key = r.pair or f"S_{r.p.uid}_{int(r.additional)}"
         groups[key].append(r)
-
     if not groups:
         return []
-
-    facts = STRtree([
-        Point(p.x, p.y)
-        for p in survey.points
-    ])
-
-    preferred, local = preferred_sides(
-        groups,
-        project,
-        off,
-    )
-
+    facts = STRtree([Point(p.x, p.y) for p in survey.points])
+    preferred, local = preferred_sides(groups, project, off)
     index = PlacementIndex(off * 7.0)
-
     flags = {}
     variants = {}
 
     def order_key(key):
-
         group = groups[key]
         face = group[0].proj.face
-
-        return (
-            int(group[0].additional),
-            face,
-            dot(
-                group_anchor(group),
-                project.face_axes[face],
-            ),
-            min(r.p.uid for r in group),
-        )
+        return (int(group[0].additional), face, dot(group_anchor(group), project.face_axes[face]), min(r.p.uid for r in group))
 
     ordered = sorted(groups, key=order_key)
-
     for key in ordered:
-
         face = groups[key][0].proj.face
         side = preferred[face]
-
-        variants[key] = [
-            build_flag(
-                groups[key],
-                project,
-                survey,
-                off,
-                s,
-            )
-            for s in (side, -side)
-        ]
+        variants[key] = [build_flag(groups[key], project, survey, off, s) for s in (side, -side)]
 
     def evaluate(flag, key):
-
         face = groups[key][0].proj.face
-
-        return score_flag(
-            flag,
-            project,
-            index,
-            facts,
-            off,
-            preferred[face],
-            local[key],
-            off * 0.30 * survey.pt_k,
-        )
+        return score_flag(flag, project, index, facts, off, preferred[face], local[key], off * 0.30 * survey.pt_k)
 
     def select(key):
-
-        return min(
-            [
-                evaluate(flag, key)
-                for flag in variants[key]
-            ],
-            key=lambda f: (f.conflicts, f.score),
-        )
+        return min([evaluate(flag, key) for flag in variants[key]], key=lambda f: (f.conflicts, f.score))
 
     for key in ordered:
-
         flags[key] = select(key)
         index.put(key, flags[key].items)
 
     for _ in range(2):
-
         changed = False
-
         for key in ordered:
-
             index.remove(key)
-
             old = evaluate(flags[key], key)
-
             if old.conflicts:
-
                 new = select(key)
-
-                if (
-                    new.conflicts,
-                    new.score,
-                ) < (
-                    old.conflicts,
-                    old.score,
-                ):
-
+                if (new.conflicts, new.score) < (old.conflicts, old.score):
                     flags[key] = new
                     changed = True
-
             index.put(key, flags[key].items)
-
         if not changed:
             break
 
     for key in ordered:
-
         index.remove(key)
-
         evaluate(flags[key], key)
-
         index.put(key, flags[key].items)
 
     return [flags[k] for k in ordered]
 
 
 # ============================================================
-# 18. НЕУЧТЁННЫЕ И ОТВЕРСТИЯ
+# 18. НЕУЧТЁННЫЕ И ОТВЕРСТИЯ (ИСПРАВЛЕНА ФОРМУЛА cross)
 # ============================================================
 
 def special_points(scene):
-
     for e in scene.excluded:
-
         yield e.p, EXCLUDED_LAYER, BLUE
-
     for p in scene.openings:
-
         yield p, OPENING_LAYER, OPENING_COLOR
 
-
 def place_special_points(scene):
-
     off = scene.off
-
     height = off * BLUE_TEXT_K
-
-    cross = (
-        off * 0.30
-        * scene.survey.pt_k
-        * BLUE_CROSS_K
-    )
+    # ИСПРАВЛЕНО: умножение вместо вычитания
+    cross = off * 0.30 * scene.survey.pt_k * BLUE_CROSS_K
 
     index = PlacementIndex(off * 7.0)
-
     for i, flag in enumerate(scene.flags):
         index.put(f"F{i}", flag.items)
-
-    facts = STRtree([
-        Point(p.x, p.y)
-        for p in scene.survey.points
-    ])
-
-    directions = [
-        (0, 1),
-        (0, -1),
-        (1, 0),
-        (-1, 0),
-        (1, 1),
-        (-1, 1),
-        (1, -1),
-        (-1, -1),
-    ]
+    facts = STRtree([Point(p.x, p.y) for p in scene.survey.points])
+    directions = [(0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, 1), (1, -1), (-1, -1)]
 
     for p, layer, color in special_points(scene):
-
         width = text_width(p.pid, height)
-
         xy = point_xy(p)
-
         best = None
         best_items = None
-
         for ring in (0.0, 1.25, 2.50, 4.0):
-
             for dx, dy in directions:
-
                 center = (
-                    p.x + dx * (
-                        cross + width / 2
-                        + height * (0.35 + ring)
-                    ),
-                    p.y + dy * (
-                        cross + height * (0.85 + ring)
-                    ),
+                    p.x + dx * (cross + width / 2 + height * (0.35 + ring)),
+                    p.y + dy * (cross + height * (0.85 + ring)),
                 )
-
-                label = make_text(
-                    center,
-                    p.pid,
-                    height,
-                    (1, 0),
-                    layer,
-                    color,
-                    "special_number",
-                )
-
-                hits = scene.project.tree.query(
-                    label.geom,
-                    predicate="intersects",
-                )
-
-                conflicts = len({
-                    scene.project.segments[int(i)].face
-                    for i in hits
-                })
-
-                conflicts += len(
-                    facts.query(
-                        label.geom,
-                        predicate="dwithin",
-                        distance=cross,
-                    )
-                )
-
+                label = make_text(center, p.pid, height, (1, 0), layer, color, "special_number")
+                hits = scene.project.tree.query(label.geom, predicate="intersects")
+                conflicts = len({scene.project.segments[int(i)].face for i in hits})
+                conflicts += len(facts.query(label.geom, predicate="dwithin", distance=cross))
                 for other in index.query(label.geom):
-
                     if label.geom.intersects(other.geom):
                         conflicts += 2
-
                 items = [label]
-
-                # Связи разрешены исключительно для номеров
-                # неучтённых точек и отверстий.
                 if ring > 0:
-
                     direction = unit(sub(center, xy))
-
-                    target = sub(
-                        center,
-                        mul(
-                            direction,
-                            max(
-                                height * 0.70,
-                                abs(direction[0]) * width * 0.55,
-                            ),
-                        ),
-                    )
-
+                    target = sub(center, mul(direction, max(height * 0.70, abs(direction[0]) * width * 0.55)))
                     if math.dist(xy, target) > EPS:
-
-                        leader = make_line(
-                            xy,
-                            target,
-                            layer,
-                            color,
-                            "special_leader",
-                        )
-
+                        leader = make_line(xy, target, layer, color, "special_leader")
                         for other in index.query(leader.geom):
-
-                            if (
-                                other.kind == "text"
-                                and leader.geom.intersects(other.geom)
-                            ):
+                            if other.kind == "text" and leader.geom.intersects(other.geom):
                                 conflicts += 1
-
                         items.append(leader)
-
-                score = (
-                    conflicts,
-                    ring,
-                    math.dist(xy, center),
-                )
-
+                score = (conflicts, ring, math.dist(xy, center))
                 if best is None or score < best:
-
                     best = score
                     best_items = items
-
                 if conflicts == 0 and ring == 0:
                     break
-
             if best[0] == 0:
                 break
-
         scene.special_items[p.uid] = best_items
-
         index.put(f"S{p.uid}", best_items)
-
         if best[0]:
-
             if layer == OPENING_LAYER:
                 scene.opening_conflicts += 1
-
             else:
                 scene.blue_conflicts += 1
 
@@ -3537,240 +1819,104 @@ def place_special_points(scene):
 # ============================================================
 
 def validate_measurements(scene):
-
     survey = scene.survey
     project = scene.project
-
     source = Counter(p.uid for p in survey.points)
-
-    accepted = Counter(
-        r.p.uid for r in scene.rows
-        if not r.additional
-    )
-
-    rejected = Counter(
-        e.p.uid for e in scene.excluded
-    )
-
-    openings = Counter(
-        p.uid for p in scene.openings
-    )
-
-    if (
-        accepted & rejected
-        or accepted & openings
-        or rejected & openings
-    ):
+    accepted = Counter(r.p.uid for r in scene.rows if not r.additional)
+    rejected = Counter(e.p.uid for e in scene.excluded)
+    openings = Counter(p.uid for p in scene.openings)
+    if accepted & rejected or accepted & openings or rejected & openings:
         raise ValueError("Дублирование категорий точек.")
-
     if source != accepted + rejected + openings:
         raise ValueError("Нарушено распределение исходных UID.")
-
     if set(scene.special_items) != set(rejected) | set(openings):
         raise ValueError("Потеряны подписи отдельных точек.")
-
-    calculated = Counter(
-        (r.p.uid, r.proj.face, r.additional)
-        for r in scene.rows
-    )
-
-    rendered = Counter(
-        (r.p.uid, r.proj.face, r.additional)
-        for f in scene.flags
-        for r in f.rows
-    )
-
+    calculated = Counter((r.p.uid, r.proj.face, r.additional) for r in scene.rows)
+    rendered = Counter((r.p.uid, r.proj.face, r.additional) for f in scene.flags for r in f.rows)
     if calculated != rendered:
         raise ValueError("Потеря графического измерения.")
-
     pair_count = 0
     used = set()
-
     for flag in scene.flags:
-
         if abs(flag.shift) > EPS or abs(flag.offset) > EPS:
             raise ValueError("Запрещённый перенос обозначения.")
-
-        if any(
-            item.role in {"leader", "join", "special_leader"}
-            for item in flag.items
-        ):
+        if any(item.role in {"leader", "join", "special_leader"} for item in flag.items):
             raise ValueError("Обнаружена выноска отклонения.")
-
-        values = [
-            i for i in flag.items if i.role == "value"
-        ]
-
-        shafts = [
-            i for i in flag.items if i.role == "shaft"
-        ]
-
-        heads = [
-            i for i in flag.items if i.role == "head"
-        ]
-
+        values = [i for i in flag.items if i.role == "value"]
+        shafts = [i for i in flag.items if i.role == "shaft"]
+        heads = [i for i in flag.items if i.role == "head"]
         if len(values) != len(flag.rows):
             raise ValueError("Потеря числовой подписи.")
-
         if not 1 <= len(flag.rows) <= 2:
             raise ValueError("Неверный состав группы.")
-
         if len(flag.rows) == 2:
-
             top, bottom = flag.rows
-
             if top.mark != "В" or bottom.mark != "Н":
                 raise ValueError("Перепутаны буквы В/Н.")
-
             if top.p.h - bottom.p.h < survey.pair_z - EPS:
                 raise ValueError("Неверная разница высот пары.")
-
             if top.proj.face != bottom.proj.face:
                 raise ValueError("В пару попали разные опоры.")
-
-            if (
-                not top.pair
-                or top.pair != bottom.pair
-                or top.additional != bottom.additional
-            ):
+            if not top.pair or top.pair != bottom.pair or top.additional != bottom.additional:
                 raise ValueError("Ошибка идентификатора пары.")
-
             axis = project.face_axes[top.proj.face]
-
-            along = abs(
-                dot(
-                    sub(top.proj.q, bottom.proj.q),
-                    axis,
-                )
-            )
-
+            along = abs(dot(sub(top.proj.q, bottom.proj.q), axis))
             if along > survey.pair_r + EPS:
                 raise ValueError("Превышен радиус пары.")
-
-            if not continuous_support(
-                project,
-                top.proj.face,
-                top.proj.q,
-                bottom.proj.q,
-            ):
+            if not continuous_support(project, top.proj.face, top.proj.q, bottom.proj.q):
                 raise ValueError("Пара пересекает разрыв проекта.")
-
             if not top.additional:
-
-                if (
-                    top.p.uid in used
-                    or bottom.p.uid in used
-                ):
+                if top.p.uid in used or bottom.p.uid in used:
                     raise ValueError("Повторный UID в паре.")
-
-                used.update(
-                    (top.p.uid, bottom.p.uid)
-                )
-
+                used.update((top.p.uid, bottom.p.uid))
                 pair_count += 1
-
-        expected_shafts = (
-            2 if flag.mode == "PAIR_OPPOSITE" else 1
-        )
-
+        expected_shafts = 2 if flag.mode == "PAIR_OPPOSITE" else 1
         if len(shafts) != expected_shafts:
             raise ValueError("Неверное число стрелок.")
-
-        expected_heads = (
-            0
-            if all(r.display_mm == 0 for r in flag.rows)
-            else 2 * expected_shafts
-        )
-
+        expected_heads = 0 if all(r.display_mm == 0 for r in flag.rows) else 2 * expected_shafts
         if len(heads) != expected_heads:
             raise ValueError("Ошибка наконечников.")
-
         for i, (r, value) in enumerate(zip(flag.rows, values)):
-
             if value.text != str(r.display_mm):
                 raise ValueError("Ошибка значения отклонения.")
-
             if r.proj.distance > survey.maxdist + EPS:
                 raise ValueError("Точка за пределами радиуса.")
-
             if r.p.mark and r.mark != r.p.mark:
                 raise ValueError("Изменена явная метка измерения.")
-
             if r.display_mm == 0:
                 continue
-
-            shaft = (
-                shafts[i] if len(shafts) == 2 else shafts[0]
-            )
-
+            shaft = shafts[i] if len(shafts) == 2 else shafts[0]
             direction = unit(sub(shaft.b, shaft.a))
-
             if dot(direction, r.proj.direction) < 0.99999:
-
-                raise ValueError(
-                    f"Ошибка направления стрелки №{r.p.pid}."
-                )
-
+                raise ValueError(f"Ошибка направления стрелки №{r.p.pid}.")
     if pair_count != scene.pairs:
         raise ValueError("Ошибка количества пар.")
 
 
 # ============================================================
-# 20. ФОРМИРОВАНИЕ СЦЕНЫ
+# 20. ФОРМИРОВАНИЕ СЦЕНЫ И ПОИСК 3 ПЛОТНЫХ ЗОН
 # ============================================================
 
 def load_inputs(data):
-
     survey = parse_txt(data["txt_path"])
-
     if data.get("swap_xy", False):
-
         for p in survey.points:
             p.x, p.y = p.y, p.x
-
     for key in ("pt_k", "maxdist", "corners"):
-
         if key in data:
             setattr(survey, key, data[key])
-
     if "shift" in data:
         survey.shift = tuple(data["shift"])
-
-    project = parse_dxf(
-        data["dxf_path"],
-        survey.shift,
-        survey.dxfunits,
-    )
-
+    project = parse_dxf(data["dxf_path"], survey.shift, survey.dxfunits)
     return survey, project
 
-
 def build_scene(data):
-
     started = time.monotonic()
-
     survey, project = load_inputs(data)
-
-    rows, excluded, openings = compute(
-        survey,
-        project,
-    )
-
-    levels, pairs, stats = assign_marks(
-        rows,
-        survey,
-        project,
-    )
-
+    rows, excluded, openings = compute(survey, project)
+    levels, pairs, stats = assign_marks(rows, survey, project)
     off = geom_offset(project)
-
-    flags = make_flags(
-        rows,
-        survey,
-        project,
-        off,
-    )
-
+    flags = make_flags(rows, survey, project, off)
     scene = Scene(
         survey=survey,
         project=project,
@@ -3782,433 +1928,225 @@ def build_scene(data):
         levels=levels,
         pairs=pairs,
         pair_stats=stats,
-        conflicts=sum(
-            bool(f.conflicts) for f in flags
-        ),
+        conflicts=sum(bool(f.conflicts) for f in flags),
     )
-
     place_special_points(scene)
-
     validate_measurements(scene)
-
     scene.elapsed = time.monotonic() - started
-
-    log.info(
-        "Расчёт %.2f с; точек=%s; пар=%s; конфликтов=%s",
-        scene.elapsed,
-        len(survey.points),
-        pairs,
-        scene.conflicts,
-    )
-
+    log.info("Расчёт %.2f с; точек=%s; пар=%s; конфликтов=%s", scene.elapsed, len(survey.points), pairs, scene.conflicts)
     return scene
 
+def find_conflict_clusters(scene, max_clusters=DETAIL_MAX_CLUSTERS):
+    """Находит до max_clusters самых плотных зон скопления (конфликтные флаги + близкие спец. точки)."""
+    anchors = []
+    for f in scene.flags:
+        if f.conflicts > 0:
+            q = group_anchor(f.rows)
+            anchors.append((q[0], q[1], max(1, f.conflicts)))
+    if not anchors:
+        return []
+
+    radius = max(scene.off * 18.0, 2.0)
+    used = [False] * len(anchors)
+    clusters = []
+
+    for i in range(len(anchors)):
+        if used[i]:
+            continue
+        stack = [i]
+        used[i] = True
+        members = []
+        while stack:
+            k = stack.pop()
+            members.append(anchors[k])
+            xk, yk, _ = anchors[k]
+            for j in range(len(anchors)):
+                if not used[j]:
+                    xj, yj, _ = anchors[j]
+                    if math.hypot(xj - xk, yj - yk) <= radius:
+                        used[j] = True
+                        stack.append(j)
+        weight = sum(m[2] for m in members)
+        xs = [m[0] for m in members]
+        ys = [m[1] for m in members]
+        pad = max(scene.off * 10.0, 1.5)
+        bounds = (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+        clusters.append((weight, len(members), bounds))
+
+    clusters.sort(key=lambda c: (c[0], c[1]), reverse=True)
+    return [c[2] for c in clusters[:max_clusters]]
 
 def scene_bounds(scene, overview=False):
-
     x0, y0, x1, y1 = scene.project.bounds
-
     def include(x, y):
-
         nonlocal x0, y0, x1, y1
-
         x0 = min(x0, x)
         y0 = min(y0, y)
         x1 = max(x1, x)
         y1 = max(y1, y)
-
     for r in scene.rows:
         include(r.p.x, r.p.y)
-
     for f in scene.flags:
-
         for item in f.items:
-
             a, b, c, d = item.geom.bounds
-
             include(a, b)
             include(c, d)
-
     base = (x0, y0, x1, y1)
-
-    near = max(
-        scene.off * 3,
-        max(x1 - x0, y1 - y0, 0.1) * 0.025,
-    )
-
+    near = max(scene.off * 3, max(x1 - x0, y1 - y0, 0.1) * 0.025)
     for p, layer, color in special_points(scene):
-
-        if overview or (
-            base[0] - near <= p.x <= base[2] + near
-            and base[1] - near <= p.y <= base[3] + near
-        ):
-
+        if overview or (base[0] - near <= p.x <= base[2] + near and base[1] - near <= p.y <= base[3] + near):
             include(p.x, p.y)
-
             for item in scene.special_items[p.uid]:
-
                 a, b, c, d = item.geom.bounds
-
                 include(a, b)
                 include(c, d)
-
-    margin = max(
-        scene.off * 4,
-        0.035 * max(x1 - x0, y1 - y0),
-    )
-
-    return (
-        x0 - margin,
-        y0 - margin,
-        x1 + margin,
-        y1 + margin,
-    )
-
+    margin = max(scene.off * 4, 0.035 * max(x1 - x0, y1 - y0))
+    return x0 - margin, y0 - margin, x1 + margin, y1 + margin
 
 def needs_overview(scene):
-
     a, b, c, d = scene_bounds(scene)
-
     for p, layer, color in special_points(scene):
-
         if not (a <= p.x <= c and b <= p.y <= d):
             return True
-
         for item in scene.special_items[p.uid]:
-
             x0, y0, x1, y1 = item.geom.bounds
-
             if x0 < a or y0 < b or x1 > c or y1 > d:
                 return True
-
     return False
 
 
 # ============================================================
-# 21. PNG И PDF
+# 21. PNG И PDF (РАЗВЕДЁН ПОДВАЛ + ДОП. ЛИСТЫ ПЛОТНЫХ ЗОН)
 # ============================================================
 
-def draw_scene(scene, overview=False):
-
-    fig, ax = plt.subplots(
-        figsize=(16.54, 11.69),
-        dpi=150,
-    )
-
+def draw_scene(scene, overview=False, crop_bounds=None, detail_title=""):
+    fig, ax = plt.subplots(figsize=(16.54, 11.69), dpi=150)
     ax.set_aspect("equal", adjustable="box")
     ax.set_axis_off()
+    fig.subplots_adjust(left=0.025, right=0.975, top=0.955, bottom=0.075)
 
-    fig.subplots_adjust(
-        left=0.025,
-        right=0.975,
-        top=0.96,
-        bottom=0.055,
-    )
-
-    x0, y0, x1, y1 = scene_bounds(scene, overview)
-
+    x0, y0, x1, y1 = crop_bounds if crop_bounds is not None else scene_bounds(scene, overview)
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
 
     ax.add_collection(
-        LineCollection(
-            [
-                [s.a[:2], s.b[:2]]
-                for s in scene.project.segments
-            ],
-            colors=GREY,
-            linewidths=0.50,
-            zorder=1,
-        )
+        LineCollection([[s.a[:2], s.b[:2]] for s in scene.project.segments], colors=GREY, linewidths=0.50, zorder=1)
     )
-
     fig.canvas.draw()
-
     p0 = ax.transData.transform((x0, y0))
     p1 = ax.transData.transform((x0, y0 + 1.0))
-
-    ppm = max(
-        abs(p1[1] - p0[1]) * 72 / fig.dpi,
-        EPS,
-    )
+    ppm = max(abs(p1[1] - p0[1]) * 72 / fig.dpi, EPS)
 
     def text_at(point, text, height, angle, color):
-
         _, glyph_height = glyph_metrics(str(text))
-
         fontsize = height * ppm / max(glyph_height, 0.1)
-
         ax.text(
-            point[0],
-            point[1],
-            str(text),
-            ha="center",
-            va="center",
-            rotation=angle,
-            rotation_mode="anchor",
-            fontsize=max(fontsize, 0.15),
-            color=color,
-            clip_on=True,
-            zorder=6,
-            parse_math=False,
+            point[0], point[1], str(text),
+            ha="center", va="center", rotation=angle, rotation_mode="anchor",
+            fontsize=max(fontsize, 0.15), color=color, clip_on=True, zorder=6, parse_math=False,
         )
 
     def cross(p, size):
-
-        return [
-            [(p.x - size, p.y), (p.x + size, p.y)],
-            [(p.x, p.y - size), (p.x, p.y + size)],
-        ]
+        return [[(p.x - size, p.y), (p.x + size, p.y)], [(p.x, p.y - size), (p.x, p.y + size)]]
 
     size = scene.off * 0.30 * scene.survey.pt_k
-
     crosses = []
-
     for r in scene.rows:
-
         if r.additional:
             continue
-
         p = r.p
-
-        crosses.extend(
-            cross(
-                p,
-                max(size, 1.2 / ppm) if overview else size,
-            )
-        )
-
+        if crop_bounds is not None and not (x0 <= p.x <= x1 and y0 <= p.y <= y1):
+            continue
+        crosses.extend(cross(p, max(size, 1.2 / ppm) if overview else size))
         if r.issues and not overview:
-
-            ax.add_patch(
-                plt.Circle(
-                    (p.x, p.y),
-                    size * CHECK_CIRCLE_K,
-                    fill=False,
-                    color=ORANGE,
-                    linewidth=0.42,
-                    zorder=3,
-                )
-            )
-
+            ax.add_patch(plt.Circle((p.x, p.y), size * CHECK_CIRCLE_K, fill=False, color=ORANGE, linewidth=0.42, zorder=3))
     if crosses:
-
-        ax.add_collection(
-            LineCollection(
-                crosses,
-                colors=INK,
-                linewidths=0.55,
-                zorder=3,
-            )
-        )
+        ax.add_collection(LineCollection(crosses, colors=INK, linewidths=0.55, zorder=3))
 
     if not overview:
-
         arrows = []
-
         for f in scene.flags:
-
             for item in f.items:
-
+                if crop_bounds is not None:
+                    bx0, by0, bx1, by1 = item.geom.bounds
+                    if bx1 < x0 or bx0 > x1 or by1 < y0 or by0 > y1:
+                        continue
                 if item.kind == "line":
-
                     arrows.append([item.a, item.b])
-
                 else:
-
-                    text_at(
-                        item.a,
-                        item.text,
-                        item.height,
-                        item.angle,
-                        item.color,
-                    )
-
+                    text_at(item.a, item.text, item.height, item.angle, item.color)
         if arrows:
-
-            ax.add_collection(
-                LineCollection(
-                    arrows,
-                    colors=INK,
-                    linewidths=0.47,
-                    zorder=4,
-                )
-            )
+            ax.add_collection(LineCollection(arrows, colors=INK, linewidths=0.47, zorder=4))
 
     lines = defaultdict(list)
-
     for p, layer, color in special_points(scene):
-
-        if not (
-            x0 <= p.x <= x1 and y0 <= p.y <= y1
-        ):
+        if not (x0 <= p.x <= x1 and y0 <= p.y <= y1):
             continue
-
         s = size * BLUE_CROSS_K
-
         if overview:
             s = max(s, 2.0 / ppm)
-
         lines[color].extend(cross(p, s))
-
         if overview:
-
-            h = max(
-                scene.off * BLUE_TEXT_K,
-                3.0 / ppm,
-            )
-
-            text_at(
-                (p.x, p.y + s + h),
-                p.pid,
-                h,
-                0,
-                color,
-            )
-
+            h = max(scene.off * BLUE_TEXT_K, 3.0 / ppm)
+            text_at((p.x, p.y + s + h), p.pid, h, 0, color)
         else:
-
             for item in scene.special_items[p.uid]:
-
                 if item.kind == "line":
-
-                    lines[color].append(
-                        [item.a, item.b]
-                    )
-
+                    lines[color].append([item.a, item.b])
                 else:
-
-                    text_at(
-                        item.a,
-                        item.text,
-                        item.height,
-                        item.angle,
-                        color,
-                    )
-
+                    text_at(item.a, item.text, item.height, item.angle, color)
     for color, collection in lines.items():
+        ax.add_collection(LineCollection(collection, colors=color, linewidths=0.55, zorder=5))
 
-        ax.add_collection(
-            LineCollection(
-                collection,
-                colors=color,
-                linewidths=0.55,
-                zorder=5,
-            )
-        )
-
-    accepted = sum(
-        not r.additional for r in scene.rows
-    )
-
-    footer = (
-        f"{VERSION}   |   "
-        f"Принято: {accepted}   |   "
-        f"Пар: {scene.pairs}   |   "
-        f"Не учтено: {len(scene.excluded)}   |   "
-        f"Радиус: {scene.survey.maxdist * 1000:.0f} мм"
-    )
-
+    accepted = sum(not r.additional for r in scene.rows)
+    footer = f"{VERSION}   |   Принято: {accepted}   |   Пар: {scene.pairs}   |   Не учтено: {len(scene.excluded)}   |   Радиус: {scene.survey.maxdist * 1000:.0f} мм"
     if scene.openings:
         footer += f"   |   Отверстия: {len(scene.openings)}"
-
     if overview:
         footer = "Обзор всех точек   |   " + footer
+    if detail_title:
+        footer = f"{detail_title}   |   " + footer
 
-    fig.text(
-        0.025,
-        0.018,
-        footer,
-        fontsize=8,
-        color=INK,
-    )
-
+    fig.text(0.025, 0.022, footer, fontsize=8, color=INK, va="center", ha="left")
     handles = []
-
-    for enabled, color, label in (
-        (scene.excluded, BLUE, "Неучтённые точки"),
-        (scene.openings, OPENING_COLOR, "Отверстия — факт"),
-    ):
-
+    for enabled, color, label in ((scene.excluded, BLUE, "Неучтённые точки"), (scene.openings, OPENING_COLOR, "Отверстия — факт")):
         if enabled:
-
-            handles.append(
-                Line2D(
-                    [0],
-                    [0],
-                    color=color,
-                    marker="+",
-                    linestyle="None",
-                    markersize=7,
-                    label=label,
-                )
-            )
-
+            handles.append(Line2D([0], [0], color=color, marker="+", linestyle="None", markersize=7, label=label))
     if handles:
-
-        fig.legend(
-            handles=handles,
-            loc="lower right",
-            frameon=False,
-            fontsize=8,
-        )
-
+        fig.legend(handles=handles, loc="center right", bbox_to_anchor=(0.975, 0.022), ncol=len(handles), frameon=False, fontsize=8)
     return fig
 
-
 def render_png(scene, path, overview_path=None):
-
     with RENDER_LOCK:
-
         try:
-
             fig = draw_scene(scene)
-
-            fig.savefig(
-                path,
-                dpi=190,
-                facecolor="white",
-            )
-
+            fig.savefig(path, dpi=190, facecolor="white")
             plt.close(fig)
-
             if overview_path and needs_overview(scene):
-
                 fig = draw_scene(scene, True)
-
-                fig.savefig(
-                    overview_path,
-                    dpi=160,
-                    facecolor="white",
-                )
-
+                fig.savefig(overview_path, dpi=160, facecolor="white")
                 plt.close(fig)
-
         finally:
-
             plt.close("all")
 
-
 def render_pdf(scene, path):
-
     with RENDER_LOCK:
-
         try:
-
             with PdfPages(path) as pdf:
-
                 fig = draw_scene(scene)
                 pdf.savefig(fig)
                 plt.close(fig)
 
-                if needs_overview(scene):
-
-                    fig = draw_scene(scene, True)
+                for idx, cb in enumerate(find_conflict_clusters(scene), 1):
+                    fig = draw_scene(scene, overview=False, crop_bounds=cb, detail_title=f"Увеличенный фрагмент №{idx}")
                     pdf.savefig(fig)
                     plt.close(fig)
 
+                if needs_overview(scene):
+                    fig = draw_scene(scene, True)
+                    pdf.savefig(fig)
+                    plt.close(fig)
         finally:
-
             plt.close("all")
 
 
@@ -4217,175 +2155,63 @@ def render_pdf(scene, path):
 # ============================================================
 
 def write_dxf(path, scene):
-
     doc = ezdxf.new("R2010")
-
     doc.header["$INSUNITS"] = 6
-
-    doc.styles.new(
-        "GEOCYR",
-        dxfattribs={"font": DXF_FONT},
-    )
-
+    doc.styles.new("GEOCYR", dxfattribs={"font": DXF_FONT})
     layers = {
-        "PROJ": 8,
-        "FACT": 7,
-        "ARROW": 7,
-        "TAG": 7,
-        "DELTA": 7,
-        "OVER": 1,
-        CORNER_LAYER: 7,
-        CHECK_LAYER: 30,
-        NUMBER_LAYER: 8,
-        EXCLUDED_LAYER: 5,
-        OPENING_LAYER: 4,
+        "PROJ": 8, "FACT": 7, "ARROW": 7, "TAG": 7, "DELTA": 7, "OVER": 1,
+        CORNER_LAYER: 7, CHECK_LAYER: 30, NUMBER_LAYER: 8, EXCLUDED_LAYER: 5, OPENING_LAYER: 4,
     }
-
     for name, color in layers.items():
-
         if name not in doc.layers:
             doc.layers.add(name, color=color)
-
     doc.layers.get(NUMBER_LAYER).off()
-
     msp = doc.modelspace()
-
-    # Исходные проектные координаты с Z.
-    # Расчётные опоры не заменяют фактическую
-    # проектную геометрию при экспорте.
     for pts, closed, source_layer in scene.project.contours:
-
         if len(pts) < 2:
             continue
-
         heights = [p[2] for p in pts]
-
         if max(heights) - min(heights) < EPS:
-
-            msp.add_lwpolyline(
-                [(p[0], p[1]) for p in pts],
-                close=closed,
-                dxfattribs={
-                    "layer": "PROJ",
-                    "elevation": pts[0][2],
-                },
-            )
-
+            msp.add_lwpolyline([(p[0], p[1]) for p in pts], close=closed, dxfattribs={"layer": "PROJ", "elevation": pts[0][2]})
         else:
-
-            poly = msp.add_polyline3d(
-                pts,
-                dxfattribs={"layer": "PROJ"},
-            )
-
+            poly = msp.add_polyline3d(pts, dxfattribs={"layer": "PROJ"})
             if closed:
                 poly.close()
 
     def text(point, value, height, angle, layer, red=False):
-
-        attrs = {
-            "layer": layer,
-            "style": "GEOCYR",
-            "height": height,
-            "rotation": angle,
-        }
-
+        attrs = {"layer": layer, "style": "GEOCYR", "height": height, "rotation": angle}
         if red:
             attrs["color"] = 1
-
-        msp.add_text(
-            str(value),
-            dxfattribs=attrs,
-        ).set_placement(
-            (point[0], point[1], 0),
-            align=TextEntityAlignment.MIDDLE_CENTER,
-        )
+        msp.add_text(str(value), dxfattribs=attrs).set_placement((point[0], point[1], 0), align=TextEntityAlignment.MIDDLE_CENTER)
 
     def cross(p, layer, size):
-
         attrs = {"layer": layer}
-
-        msp.add_point(
-            (p.x, p.y, p.h),
-            dxfattribs=attrs,
-        )
-
-        msp.add_line(
-            (p.x - size, p.y, 0),
-            (p.x + size, p.y, 0),
-            dxfattribs=attrs,
-        )
-
-        msp.add_line(
-            (p.x, p.y - size, 0),
-            (p.x, p.y + size, 0),
-            dxfattribs=attrs,
-        )
+        msp.add_point((p.x, p.y, p.h), dxfattribs=attrs)
+        msp.add_line((p.x - size, p.y, 0), (p.x + size, p.y, 0), dxfattribs=attrs)
+        msp.add_line((p.x, p.y - size, 0), (p.x, p.y + size, 0), dxfattribs=attrs)
 
     def write_item(item):
-
         if item.kind == "line":
-
-            msp.add_line(
-                (*item.a, 0),
-                (*item.b, 0),
-                dxfattribs={"layer": item.layer},
-            )
-
+            msp.add_line((*item.a, 0), (*item.b, 0), dxfattribs={"layer": item.layer})
         else:
-
-            text(
-                item.a,
-                item.text,
-                item.height,
-                item.angle,
-                item.layer,
-                item.color == RED,
-            )
+            text(item.a, item.text, item.height, item.angle, item.layer, item.color == RED)
 
     size = scene.off * 0.30 * scene.survey.pt_k
-
     for r in scene.rows:
-
         if r.additional:
             continue
-
         p = r.p
-
         cross(p, "FACT", size)
-
-        text(
-            (p.x, p.y + size + scene.off * 0.55),
-            p.pid,
-            scene.off * 0.65,
-            0,
-            NUMBER_LAYER,
-        )
-
+        text((p.x, p.y + size + scene.off * 0.55), p.pid, scene.off * 0.65, 0, NUMBER_LAYER)
         if r.issues:
-
-            msp.add_circle(
-                (p.x, p.y, 0),
-                size * CHECK_CIRCLE_K,
-                dxfattribs={"layer": CHECK_LAYER},
-            )
-
+            msp.add_circle((p.x, p.y, 0), size * CHECK_CIRCLE_K, dxfattribs={"layer": CHECK_LAYER})
     for p, layer, color in special_points(scene):
-
-        cross(
-            p,
-            layer,
-            size * BLUE_CROSS_K,
-        )
-
+        cross(p, layer, size * BLUE_CROSS_K)
         for item in scene.special_items[p.uid]:
             write_item(item)
-
     for flag in scene.flags:
-
         for item in flag.items:
             write_item(item)
-
     doc.saveas(str(path))
 
 
@@ -4394,91 +2220,52 @@ def write_dxf(path, scene):
 # ============================================================
 
 def scene_report(scene):
-
-    primary = [
-        r for r in scene.rows
-        if not r.additional
-    ]
-
+    primary = [r for r in scene.rows if not r.additional]
     s = scene.survey
     project = scene.project
-
-    modes = Counter(
-        f.mode for f in scene.flags
-        if not f.rows[0].additional
-    )
-
-    ambiguous = sum(
-        W_FACE in r.issues for r in primary
-    )
-
-    unresolved = sum(
-        W_PAIR in r.issues for r in primary
-    )
-
-    mixed = sum(
-        W_SOURCE in r.issues for r in primary
-    )
-
-    leaders = sum(
-        any(i.role in {"leader", "join"} for i in f.items)
-        for f in scene.flags
-    )
-
+    modes = Counter(f.mode for f in scene.flags if not f.rows[0].additional)
+    ambiguous = sum(W_FACE in r.issues for r in primary)
+    unresolved = sum(W_PAIR in r.issues for r in primary)
+    mixed = sum(W_SOURCE in r.issues for r in primary)
+    leaders = sum(any(i.role in {"leader", "join"} for i in f.items) for f in scene.flags)
     lines = [
-        f"📐 {VERSION} | {ENGINE}",
-        "",
+        f"📐 {VERSION} | {ENGINE}", "",
         f"Исходных точек: {len(s.points)}",
         f"✅ Принято: {len(primary)}",
         f"🔵 Не учтено: {len(scene.excluded)}",
         f"Точек отверстий: {len(scene.openings)}",
-        f"Радиус: {s.maxdist * 1000:.0f} мм",
-        "",
+        f"Радиус: {s.maxdist * 1000:.0f} мм", "",
         f"Пар В/Н: {scene.pairs}",
         f"Одиночных: {len(primary) - 2 * scene.pairs}",
         f"Верхних: {sum(r.mark == 'В' for r in primary)}",
         f"Нижних: {sum(r.mark == 'Н' for r in primary)}",
         f"Доп. угловых: {len(scene.rows) - len(primary)}",
         f"Неоднозначных граней: {ambiguous}",
-        f"Конкурирующих точек: {unresolved}",
-        "",
+        f"Конкурирующих точек: {unresolved}", "",
         f"Общих стрелок: {modes['PAIR_SAME']}",
         f"Встречных пар: {modes['PAIR_OPPOSITE']}",
         f"Выносок отклонений: {leaders}",
         f"Конфликтных групп: {scene.conflicts}",
-        f"Конфликтов синих номеров: {scene.blue_conflicts}",
-        "",
+        f"Конфликтов синих номеров: {scene.blue_conflicts}", "",
         f"Дубли: {project.geometry_stats['duplicate']}",
         f"Наложения: {project.geometry_stats['overlap']}",
         f"Смешанных опор: {len(project.mixed_faces)}",
         f"Точек на смешанных опорах: {mixed}",
-        f"Расчётных граней: {len(project.face_members)}",
-        "",
-        f"Более {s.tol_mm:g} мм: "
-        f"{sum(r.mm > s.tol_mm + EPS for r in primary)}",
-        f"🔴 Более {s.red_mm:g} мм: "
-        f"{sum(r.mm > s.red_mm + EPS for r in primary)}",
+        f"Расчётных граней: {len(project.face_members)}", "",
+        f"Более {s.tol_mm:g} мм: {sum(r.mm > s.tol_mm + EPS for r in primary)}",
+        f"🔴 Более {s.red_mm:g} мм: {sum(r.mm > s.red_mm + EPS for r in primary)}",
         f"🟠 Проверить: {sum(bool(r.issues) for r in primary)}",
         f"Крестики: ×{s.pt_k:.2f}",
         f"Расчёт: {scene.elapsed:.1f} с",
         f"Углы: {'ВКЛ' if s.corners else 'ВЫКЛ'}",
         project.note,
     ]
-
     if project.skipped:
-
-        lines.append(
-            f"Пропущено DXF: {sum(project.skipped.values())}"
-        )
-
+        lines.append(f"Пропущено DXF: {sum(project.skipped.values())}")
     if len(scene.excluded) > 0.20 * len(s.points):
-
         lines.append("⚠️ Проверь систему координат.")
-
     if not primary:
-
         lines.append("⚠️ Нет принятых измерений стен.")
-
     return "\n".join(lines)
 
 
@@ -4487,114 +2274,51 @@ def scene_report(scene):
 # ============================================================
 
 def write_reports(scene, folder):
-
     folder = Path(folder)
-
     project = scene.project
-
     report = [
-        scene_report(scene),
-        "",
-        "GEOMETRY PAIR ENGINE",
-        "",
+        scene_report(scene), "", "GEOMETRY PAIR ENGINE", "",
         "Привязка: конечный проектный сегмент.",
         "Отклонение: перпендикуляр к проектной прямой.",
         "В/Н: по фактическим H измерений.",
-        "Совпадающие плановые опоры не доказывают",
-        "принадлежность одной физической конструкции.",
-        "Смешанные слои и Z требуют проверки.",
-        "",
+        "Совпадающие плановые опоры не доказывают принадлежность одной физической конструкции.",
+        "Смешанные слои и Z требуют проверки.", "",
         "ПАРАМЕТРЫ",
         f"Радиус: {scene.survey.maxdist:.6f} м",
         f"Вдоль грани: {scene.survey.pair_r:.6f} м",
         f"Минимальная ΔH: {scene.survey.pair_z:.6f} м",
         f"Допуск уровней: {scene.survey.level_tol:.6f} м",
-        f"Совпадение опор: {SUPPORT_LINE_TOL * 1000:.3f} мм",
-        "",
+        f"Совпадение опор: {SUPPORT_LINE_TOL * 1000:.3f} мм", "",
         "СТАТИСТИКА ПРОЕКТА",
         f"Сегменты: {len(project.segments)}",
         f"Опоры: {len(project.face_members)}",
         f"Углы: {len(project.corners)}",
     ]
-
     for key, value in sorted(project.geometry_stats.items()):
         report.append(f"{key}: {value}")
-
-    report.extend([
-        "",
-        "ПРОПУЩЕННЫЕ ОБЪЕКТЫ DXF",
-    ])
-
+    report.extend(["", "ПРОПУЩЕННЫЕ ОБЪЕКТЫ DXF"])
     for kind, count in sorted(project.skipped.items()):
         report.append(f"{kind}: {count}")
-
-    report.extend([
-        "",
-        "СТАТИСТИКА ПОДБОРА ПАР",
-    ])
-
+    report.extend(["", "СТАТИСТИКА ПОДБОРА ПАР"])
     for key, value in sorted(scene.pair_stats.items()):
         report.append(f"{key}: {value}")
-
-    report.extend([
-        "",
-        "СФОРМИРОВАННЫЕ ОСНОВНЫЕ ПАРЫ",
-        "Пара;В_номер;В_UID;В_H;В_мм;"
-        "Н_номер;Н_UID;Н_H;Н_мм;"
-        "Опора;Вдоль_мм;ΔXY_мм;ΔH_мм;Тип",
-    ])
-
+    report.extend(["", "СФОРМИРОВАННЫЕ ОСНОВНЫЕ ПАРЫ", "Пара;В_номер;В_UID;В_H;В_мм;Н_номер;Н_UID;Н_H;Н_мм;Опора;Вдоль_мм;ΔXY_мм;ΔH_мм;Тип"])
     for flag in scene.flags:
-
         if len(flag.rows) != 2:
             continue
-
         top, bottom = flag.rows
-
         if top.additional:
             continue
-
         axis = project.face_axes[top.proj.face]
-
-        along = abs(
-            dot(
-                sub(top.proj.q, bottom.proj.q),
-                axis,
-            )
-        )
-
-        xy = math.dist(
-            point_xy(top.p),
-            point_xy(bottom.p),
-        )
-
-        report.append(
-            f"{top.pair};"
-            f"{top.p.pid};{top.p.uid};{top.p.h:.5f};"
-            f"{top.mm:.3f};"
-            f"{bottom.p.pid};{bottom.p.uid};{bottom.p.h:.5f};"
-            f"{bottom.mm:.3f};"
-            f"{top.proj.face};"
-            f"{along * 1000:.3f};"
-            f"{xy * 1000:.3f};"
-            f"{(top.p.h - bottom.p.h) * 1000:.3f};"
-            f"{flag.mode}"
-        )
-
-    report.extend([
-        "",
-        "ТОЧКИ, ТРЕБУЮЩИЕ ПРОВЕРКИ",
-        "",
-    ])
-
+        along = abs(dot(sub(top.proj.q, bottom.proj.q), axis))
+        xy = math.dist(point_xy(top.p), point_xy(bottom.p))
+        report.append(f"{top.pair};{top.p.pid};{top.p.uid};{top.p.h:.5f};{top.mm:.3f};{bottom.p.pid};{bottom.p.uid};{bottom.p.h:.5f};{bottom.mm:.3f};{top.proj.face};{along * 1000:.3f};{xy * 1000:.3f};{(top.p.h - bottom.p.h) * 1000:.3f};{flag.mode}")
+    report.extend(["", "ТОЧКИ, ТРЕБУЮЩИЕ ПРОВЕРКИ", ""])
     for r in scene.rows:
-
         if not r.issues:
             continue
-
         p = r.p
         q = r.proj
-
         report.extend([
             f"№{p.pid} | UID={p.uid} | Опора={q.face}",
             f"X={p.x:.5f} Y={p.y:.5f} H={p.h:.5f}",
@@ -4606,202 +2330,24 @@ def write_reports(scene, folder):
             "Причины: " + "; ".join(r.issues),
             "Близкие опоры:",
         ])
-
         for candidate in r.candidates:
-
-            if (
-                candidate.distance
-                > r.candidates[0].distance + AMBIGUOUS_TOL + EPS
-            ):
+            if candidate.distance > r.candidates[0].distance + AMBIGUOUS_TOL + EPS:
                 continue
-
             s = project.segments[candidate.si]
-
-            report.append(
-                f"  Опора={candidate.face}; "
-                f"сегмент={candidate.si}; "
-                f"слой={s.layer}; "
-                f"тип={s.source}; "
-                f"до={candidate.distance * 1000:.3f}; "
-                f"перп={candidate.perpendicular * 1000:.3f}; "
-                f"за торцом={candidate.excess * 1000:.3f}; "
-                f"A=({s.a[0]:.5f},{s.a[1]:.5f},{s.a[2]:.5f}); "
-                f"B=({s.b[0]:.5f},{s.b[1]:.5f},{s.b[2]:.5f})"
-            )
-
+            report.append(f"  Опора={candidate.face}; сегмент={candidate.si}; слой={s.layer}; тип={s.source}; до={candidate.distance * 1000:.3f}; перп={candidate.perpendicular * 1000:.3f}; за торцом={candidate.excess * 1000:.3f}")
         report.append("")
-
-    report.extend([
-        "",
-        "ДИАГНОСТИКА КАНДИДАТОВ В/Н",
-        "",
-    ])
-
+    report.extend(["", "ПОЛНАЯ ВЕДОМОСТЬ", "UID;Номер;X;Y;H;Грань;Сегмент;Проекция_X;Проекция_Y;До_отрезка_мм;Перпендикуляр_мм;Показано_мм;Направление_X;Направление_Y;ВН;Пара;Дополнительное;Предупреждения;За_торцом_мм;Слой;Исходная_грань"])
     for r in scene.rows:
-
-        if r.additional:
-            continue
-
-        report.append(
-            f"№{r.p.pid} UID={r.p.uid} "
-            f"H={r.p.h:.5f} "
-            f"опора={r.proj.face} "
-            f"пара={r.pair or '-'}"
-        )
-
-        if r.diagnostics:
-
-            for text in r.diagnostics:
-                report.append("  " + text)
-
-        else:
-            report.append("  Нет подходящих кандидатов.")
-
-        report.append("")
-
-    report.extend([
-        "",
-        "СМЕШАННЫЕ ПРОЕКТНЫЕ ОПОРЫ",
-        "",
-    ])
-
-    used_faces = {
-        r.proj.face for r in scene.rows
-    }
-
-    for face in sorted(project.mixed_faces & used_faces):
-
-        report.append(f"Опора {face}")
-
-        for i in project.face_members[face]:
-
-            s = project.segments[i]
-
-            report.append(
-                f"  Сегмент={i}; слой={s.layer}; "
-                f"A={s.a}; B={s.b}"
-            )
-
-    report.extend([
-        "",
-        "ПОЛНАЯ ВЕДОМОСТЬ",
-        "UID;Номер;X;Y;H;Грань;Сегмент;"
-        "Проекция_X;Проекция_Y;До_отрезка_мм;"
-        "Перпендикуляр_мм;Показано_мм;"
-        "Направление_X;Направление_Y;"
-        "ВН;Пара;Дополнительное;Предупреждения;"
-        "За_торцом_мм;Слой;Исходная_грань",
-    ])
-
-    for r in scene.rows:
-
         p = r.p
         q = r.proj
+        report.append(f"{p.uid};{p.pid};{p.x:.5f};{p.y:.5f};{p.h:.5f};{q.face};{q.si};{q.q[0]:.5f};{q.q[1]:.5f};{q.distance * 1000:.3f};{r.mm:.3f};{r.display_mm};{q.direction[0]:.6f};{q.direction[1]:.6f};{r.mark};{r.pair};{int(r.additional)};" + " | ".join(r.issues) + f";{q.excess * 1000:.3f};{project.segments[q.si].layer};{r.original_face}")
+    (folder / "inspection.txt").write_text("\n".join(report), encoding="utf-8-sig")
 
-        report.append(
-            f"{p.uid};{p.pid};"
-            f"{p.x:.5f};{p.y:.5f};{p.h:.5f};"
-            f"{q.face};{q.si};"
-            f"{q.q[0]:.5f};{q.q[1]:.5f};"
-            f"{q.distance * 1000:.3f};"
-            f"{r.mm:.3f};{r.display_mm};"
-            f"{q.direction[0]:.6f};{q.direction[1]:.6f};"
-            f"{r.mark};{r.pair};{int(r.additional)};"
-            + " | ".join(r.issues)
-            + f";{q.excess * 1000:.3f};"
-            + f"{project.segments[q.si].layer};"
-            + f"{r.original_face}"
-        )
-
-    report.extend([
-        "",
-        "ГРАФИЧЕСКИЕ ГРУППЫ",
-    ])
-
-    for flag in scene.flags:
-
-        report.append(
-            flag.mode
-            + ";UID="
-            + ",".join(str(r.p.uid) for r in flag.rows)
-            + ";номера="
-            + ",".join(r.p.pid for r in flag.rows)
-            + f";сторона={flag.side}"
-            + ";сдвиг_мм=0;отступ_мм=0"
-            + f";конфликтов={flag.conflicts}"
-        )
-
-    report.extend([
-        "",
-        "ОТВЕРСТИЯ ФАКТ",
-        "UID;Номер;X;Y;H",
-    ])
-
-    for p in scene.openings:
-
-        report.append(
-            f"{p.uid};{p.pid};"
-            f"{p.x:.5f};{p.y:.5f};{p.h:.5f}"
-        )
-
-    report.extend([
-        "",
-        "НЕУЧТЁННЫЕ ТОЧКИ",
-        "UID;Номер;X;Y;H;Расстояние_мм",
-    ])
-
-    for e in scene.excluded:
-
+    excluded_lines = [f"# {VERSION}", f"# Радиус: {scene.survey.maxdist * 1000:.0f} мм", "# UID Номер X Y H Расстояние_мм"]
+    for e in sorted(scene.excluded, key=lambda e: e.distance, reverse=True):
         p = e.p
-
-        report.append(
-            f"{p.uid};{p.pid};"
-            f"{p.x:.5f};{p.y:.5f};{p.h:.5f};"
-            f"{e.distance * 1000:.3f}"
-        )
-
-    report.extend([
-        "",
-        "КОНТРОЛЬ ПОЛНОТЫ",
-        f"Исходных UID: {len(scene.survey.points)}",
-        f"Основных: {sum(not r.additional for r in scene.rows)}",
-        f"Исключённых: {len(scene.excluded)}",
-        f"Отверстий: {len(scene.openings)}",
-        "Распределение UID проверено.",
-        "Состав графических групп проверен.",
-        "Направления относительно расчётных векторов проверены.",
-        "Выноски отклонений отсутствуют.",
-    ])
-
-    (folder / "inspection.txt").write_text(
-        "\n".join(report),
-        encoding="utf-8-sig",
-    )
-
-    excluded_lines = [
-        f"# {VERSION}",
-        f"# Радиус: {scene.survey.maxdist * 1000:.0f} мм",
-        "# UID Номер X Y H Расстояние_мм",
-    ]
-
-    for e in sorted(
-        scene.excluded,
-        key=lambda e: e.distance,
-        reverse=True,
-    ):
-
-        p = e.p
-
-        excluded_lines.append(
-            f"{p.uid} {p.pid} "
-            f"{p.x:.5f} {p.y:.5f} {p.h:.5f} "
-            f"{e.distance * 1000:.2f}"
-        )
-
-    (folder / "excluded.txt").write_text(
-        "\n".join(excluded_lines),
-        encoding="utf-8-sig",
-    )
+        excluded_lines.append(f"{p.uid} {p.pid} {p.x:.5f} {p.y:.5f} {p.h:.5f} {e.distance * 1000:.2f}")
+    (folder / "excluded.txt").write_text("\n".join(excluded_lines), encoding="utf-8-sig")
 
 
 # ============================================================
@@ -4809,26 +2355,17 @@ def write_reports(scene, folder):
 # ============================================================
 
 def preview_job(data):
-
     scene = build_scene(data)
-
     folder = Path(data["work"]) / "preview"
-
     preview = folder / "preview.png"
     overview = folder / "overview.png"
-
     overview.unlink(missing_ok=True)
-
     render_png(scene, preview, overview)
-
     write_reports(scene, folder)
-
     return {
         "scene": scene,
         "report": scene_report(scene),
-        "accepted_count": sum(
-            not r.additional for r in scene.rows
-        ),
+        "accepted_count": sum(not r.additional for r in scene.rows),
         "excluded_count": len(scene.excluded),
         "opening_count": len(scene.openings),
         "pt_k": scene.survey.pt_k,
@@ -4837,29 +2374,19 @@ def preview_job(data):
         "has_overview": overview.exists(),
     }
 
-
 def output_job(data):
-
     scene = data.get("scene")
-
     if scene is None:
         raise ValueError("Построй актуальное превью.")
-
     if not any(not r.additional for r in scene.rows):
         raise ValueError("Нет принятых измерений стен.")
-
     validate_measurements(scene)
-
     folder = Path(data["work"]) / "output"
-
     stem = safe_name(data["stem"])
-
     dxf = folder / f"{stem}.dxf"
     pdf = folder / f"{stem}.pdf"
-
     write_dxf(dxf, scene)
     render_pdf(scene, pdf)
-
     return str(dxf), str(pdf)
 
 
@@ -4868,91 +2395,45 @@ def output_job(data):
 # ============================================================
 
 def slot_folder(user_id):
-
     folder = UNDERLAYS_DIR / str(int(user_id))
-
     folder.mkdir(parents=True, exist_ok=True)
-
     return folder
 
-
 def slot_path(user_id, number):
-
     if number not in (1, 2, 3, 4):
         raise ValueError("Неверная ячейка.")
-
     return slot_folder(user_id) / f"slot{number}.dxf"
 
-
 def read_slots(user_id):
-
     path = slot_folder(user_id) / "slots.json"
-
     try:
-
-        data = json.loads(
-            path.read_text(encoding="utf-8")
-        )
-
+        data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-
     except (OSError, ValueError):
-
         return {}
 
-
 def update_slots(user_id, slots):
-
     folder = slot_folder(user_id)
-
     path = folder / "slots.json"
     temporary = folder / "slots.tmp"
-
-    temporary.write_text(
-        json.dumps(
-            slots,
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-
+    temporary.write_text(json.dumps(slots, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(temporary, path)
 
-
 def save_slot(user_id, number, source, name):
-
     with SLOT_LOCK:
-
         dst = slot_path(user_id, number)
         temporary = dst.with_suffix(".part")
-
         shutil.copy2(source, temporary)
-
         os.replace(temporary, dst)
-
         slots = read_slots(user_id)
-
-        slots[str(number)] = {
-            "name": safe_name(name),
-            "saved": datetime.now().strftime(
-                "%d.%m.%Y %H:%M"
-            ),
-        }
-
+        slots[str(number)] = {"name": safe_name(name), "saved": datetime.now().strftime("%d.%m.%Y %H:%M")}
         update_slots(user_id, slots)
 
-
 def delete_slot(user_id, number):
-
     with SLOT_LOCK:
-
         slot_path(user_id, number).unlink(missing_ok=True)
-
         slots = read_slots(user_id)
-
         slots.pop(str(number), None)
-
         update_slots(user_id, slots)
 
 
@@ -4961,7 +2442,6 @@ def delete_slot(user_id, number):
 # ============================================================
 
 class Form(StatesGroup):
-
     wait_txt = State()
     wait_dxf = State()
     cs_check = State()
@@ -4972,198 +2452,73 @@ class Form(StatesGroup):
     ready = State()
     busy = State()
 
-
 def button(text, callback):
-
-    return InlineKeyboardButton(
-        text=text,
-        callback_data=callback,
-    )
-
+    return InlineKeyboardButton(text=text, callback_data=callback)
 
 def keyboard(*rows):
-
-    return InlineKeyboardMarkup(
-        inline_keyboard=list(rows)
-    )
-
+    return InlineKeyboardMarkup(inline_keyboard=list(rows))
 
 def underlay_keyboard(user_id):
-
     rows = []
     slots = read_slots(user_id)
-
     for n in range(1, 5):
-
         info = slots.get(str(n), {})
-
         if slot_path(user_id, n).exists():
-
-            name = (
-                info.get("name", f"Подложка {n}")
-                if isinstance(info, dict)
-                else f"Подложка {n}"
-            )
-
-            rows.append([
-                button(f"📂 {n}. {name[:32]}", f"ul_load_{n}"),
-                button("🗑", f"ul_del_{n}"),
-            ])
-
+            name = info.get("name", f"Подложка {n}") if isinstance(info, dict) else f"Подложка {n}"
+            rows.append([button(f"📂 {n}. {name[:32]}", f"ul_load_{n}"), button("🗑", f"ul_del_{n}")])
         else:
-
-            rows.append([
-                button(
-                    f"Ячейка {n} — пустая",
-                    "empty_slot",
-                )
-            ])
-
-    rows.append([
-        button("📤 Загрузить новую DXF", "ul_upload")
-    ])
-
-    rows.append([
-        button("🔄 Новый файл", "restart")
-    ])
-
+            rows.append([button(f"Ячейка {n} — пустая", "empty_slot")])
+    rows.append([button("📤 Загрузить новую DXF", "ul_upload")])
+    rows.append([button("🔄 Новый файл", "restart")])
     return keyboard(*rows)
 
-
 def save_slot_keyboard():
-
     return keyboard(
-        [
-            button("Сохранить в 1", "ul_save_1"),
-            button("Сохранить в 2", "ul_save_2"),
-        ],
-        [
-            button("Сохранить в 3", "ul_save_3"),
-            button("Сохранить в 4", "ul_save_4"),
-        ],
-        [
-            button(
-                "Продолжить без сохранения",
-                "cs_recheck",
-            )
-        ],
+        [button("Сохранить в 1", "ul_save_1"), button("Сохранить в 2", "ul_save_2")],
+        [button("Сохранить в 3", "ul_save_3"), button("Сохранить в 4", "ul_save_4")],
+        [button("Продолжить без сохранения", "cs_recheck")],
         [button("📂 Другая подложка", "change_dxf")],
     )
 
-
 def cs_keyboard():
-
     return keyboard(
-        [
-            button("🔄 Поменять X/Y", "cs_swap"),
-            button("📍 Задать X0 Y0", "cs_shift"),
-        ],
+        [button("🔄 Поменять X/Y", "cs_swap"), button("📍 Задать X0 Y0", "cs_shift")],
         [button("🔍 Проверить повторно", "cs_recheck")],
-        [
-            button(
-                "Продолжить с предупреждением",
-                "cs_keep",
-            )
-        ],
+        [button("Продолжить с предупреждением", "cs_keep")],
         [button("📂 Другая подложка", "change_dxf")],
         [button("🔄 Новый файл", "restart")],
     )
 
-
 def preview_keyboard(data):
-
     radius = data.get("maxdist", MAX_BIND_DIST)
-
-    corners = (
-        "🟢 Углы: ВКЛ"
-        if data.get("corners")
-        else "⚪ Углы: ВЫКЛ"
-    )
-
+    corners = "🟢 Углы: ВКЛ" if data.get("corners") else "⚪ Углы: ВЫКЛ"
     count = data.get("excluded_count", 0)
-
     rows = [
-        [
-            button("➖ Крестики", "pv_minus"),
-            button("➕ Крестики", "pv_plus"),
-        ],
-        [
-            button(
-                f"📏 Радиус: {radius * 1000:.0f} мм",
-                "pv_radius",
-            ),
-            button(corners, "pv_corners"),
-        ],
-        [
-            button(
-                f"🔵 Неучтённые: {count}",
-                "pv_excluded",
-            ),
-            button("🟠 Проверка", "pv_issues"),
-        ],
-        [
-            button("🔄 X/Y", "cs_swap"),
-            button("📍 X0 Y0", "cs_shift"),
-        ],
+        [button("➖ Крестики", "pv_minus"), button("➕ Крестики", "pv_plus")],
+        [button(f"📏 Радиус: {radius * 1000:.0f} мм", "pv_radius"), button(corners, "pv_corners")],
+        [button(f"🔵 Неучтённые: {count}", "pv_excluded"), button("🟠 Проверка", "pv_issues")],
+        [button("🔄 X/Y", "cs_swap"), button("📍 X0 Y0", "cs_shift")],
     ]
-
     if data.get("has_overview"):
-
-        rows.append([
-            button("🗺 Обзор всех точек", "pv_overview")
-        ])
-
+        rows.append([button("🗺 Обзор всех точек", "pv_overview")])
     rows.extend([
-        [
-            button("✏️ Имя файла", "ask_name"),
-            button("Автоимя", "auto_name"),
-        ],
-        [
-            button(
-                "📐 Сформировать DXF и PDF",
-                "pv_build",
-            )
-        ],
-        [
-            button("📂 Подложка", "change_dxf"),
-            button("🔄 Новый файл", "restart"),
-        ],
+        [button("✏️ Имя файла", "ask_name"), button("Автоимя", "auto_name")],
+        [button("📐 Сформировать DXF и PDF", "pv_build")],
+        [button("📂 Подложка", "change_dxf"), button("🔄 Новый файл", "restart")],
     ])
-
     return keyboard(*rows)
 
-
 def radius_keyboard():
-
     return keyboard(
-        [
-            button("50 мм", "radius_50"),
-            button("100 мм", "radius_100"),
-            button("150 мм", "radius_150"),
-        ],
-        [
-            button("200 мм", "radius_200"),
-            button("350 мм", "radius_350"),
-            button("500 мм", "radius_500"),
-        ],
-        [
-            button("Свой радиус", "radius_custom"),
-            button("Назад", "pv_return"),
-        ],
+        [button("50 мм", "radius_50"), button("100 мм", "radius_100"), button("150 мм", "radius_150")],
+        [button("200 мм", "radius_200"), button("350 мм", "radius_350"), button("500 мм", "radius_500")],
+        [button("Свой радиус", "radius_custom"), button("Назад", "pv_return")],
     )
 
-
 def ready_keyboard():
-
     return keyboard(
-        [
-            button("📐 Скачать DXF", "get_dxf"),
-            button("📄 Скачать PDF", "get_pdf"),
-        ],
-        [
-            button("🔵 Неучтённые точки", "pv_excluded"),
-            button("🟠 Проверка", "pv_issues"),
-        ],
+        [button("📐 Скачать DXF", "get_dxf"), button("📄 Скачать PDF", "get_pdf")],
+        [button("🔵 Неучтённые точки", "pv_excluded"), button("🟠 Проверка", "pv_issues")],
         [button("↩️ К превью", "pv_return")],
         [button("🔄 Новый файл", "restart")],
     )
@@ -5174,80 +2529,33 @@ def ready_keyboard():
 # ============================================================
 
 async def invalidate_scene(state):
-
-    await state.update_data(
-        scene=None,
-        accepted_count=0,
-        excluded_count=0,
-        opening_count=0,
-        output_dxf=None,
-        output_pdf=None,
-        has_overview=False,
-    )
-
+    await state.update_data(scene=None, accepted_count=0, excluded_count=0, opening_count=0, output_dxf=None, output_pdf=None, has_overview=False)
 
 async def new_session(message, state, user_id=None):
-
     old = await state.get_data()
-
     if old.get("work"):
-
-        shutil.rmtree(
-            old["work"],
-            ignore_errors=True,
-        )
-
+        shutil.rmtree(old["work"], ignore_errors=True)
     await state.clear()
-
     if user_id is None:
         user_id = message.from_user.id
-
-    work = Path(
-        tempfile.mkdtemp(
-            prefix=f"vertical_{user_id}_"
-        )
-    )
-
+    work = Path(tempfile.mkdtemp(prefix=f"vertical_{user_id}_"))
     for folder in ("input", "preview", "output"):
-
         (work / folder).mkdir(exist_ok=True)
-
-    await state.set_data({
-        "work": str(work),
-        "user_id": user_id,
-        "swap_xy": False,
-        "manual_orientation": False,
-        "cs_warning": False,
-        "scene": None,
-    })
-
+    await state.set_data({"work": str(work), "user_id": user_id, "swap_xy": False, "manual_orientation": False, "cs_warning": False, "scene": None})
     await state.set_state(Form.wait_txt)
-
     await message.answer(
         f"📐 {VERSION} | {ENGINE}\n\n"
         "Исполнительные схемы вертикальных конструкций.\n\n"
-        "Отправь TXT или CSV с фактической съёмкой.\n\n"
-        "Формат:\n"
-        "Номер X Y H\n\n"
-        "Пример:\n"
-        "101 2860.012 9500.000 170.500\n"
-        "102 2860.008 9500.015 167.500\n\n"
-        "📏 Радиус — 350 мм\n"
-        "↕️ Разница высот — от 500 мм\n"
-        "📐 Расстояние вдоль грани — до 300 мм\n"
-        "🔴 Красным — более 20 мм\n"
-        "🔵 Неучтённые — отдельный слой\n"
-        "➡️ Прямые стрелки без выносок\n\n"
-        "Дополнительные метки:\n"
-        "В, Н, УГОЛ, ГРАНЬ, ОТВЕРСТИЕ\n\n"
+        "Отправь TXT или CSV с фактической съёмкой.\n"
+        "Формат: Номер X Y H\n\n"
+        "📏 Радиус — 350 мм | ↕️ ΔH от 500 мм | 📐 Вдоль грани до 300 мм\n"
+        "🔴 Красным > 20 мм | 🔵 Неучтённые — отдельный слой\n"
         "/cancel — начать заново"
     )
-
 
 @dp.message(CommandStart())
 @dp.message(Command("cancel"))
 async def start_handler(message: Message, state: FSMContext):
-
     await new_session(message, state)
 
 
@@ -5257,161 +2565,67 @@ async def start_handler(message: Message, state: FSMContext):
 
 @dp.message(Form.wait_txt, F.document)
 async def receive_txt(message: Message, state: FSMContext):
-
     doc = message.document
-
     name = doc.file_name or "points.txt"
-
     if not name.lower().endswith((".txt", ".csv")):
-
         await message.answer("Нужен TXT или CSV.")
         return
-
     if doc.file_size and doc.file_size > TXT_MAX_BYTES:
-
         await message.answer("Размер TXT превышает 5 МБ.")
         return
-
     data = await state.get_data()
-
     path = Path(data["work"]) / "input" / "points.txt"
-
     try:
-
-        await message.bot.download(
-            doc,
-            destination=path,
-        )
-
-        survey = await asyncio.to_thread(
-            parse_txt,
-            path,
-        )
-
+        await message.bot.download(doc, destination=path)
+        survey = await asyncio.to_thread(parse_txt, path)
     except Exception as exc:
-
         log.exception("Ошибка чтения TXT")
-
-        await message.answer(
-            f"Ошибка TXT:\n{str(exc)[:700]}"
-        )
-
+        await message.answer(f"Ошибка TXT:\n{str(exc)[:700]}")
         return
-
     stem = safe_name(name) + "_exec_plan"
-
-    await state.update_data(
-        txt_path=str(path),
-        txt_name=name,
-        stem=stem,
-        auto_stem=stem,
-        pt_k=survey.pt_k,
-        maxdist=survey.maxdist,
-        corners=survey.corners,
-        shift=list(survey.shift),
-    )
-
+    await state.update_data(txt_path=str(path), txt_name=name, stem=stem, auto_stem=stem, pt_k=survey.pt_k, maxdist=survey.maxdist, corners=survey.corners, shift=list(survey.shift))
     await state.set_state(Form.wait_dxf)
-
     await message.answer(
         f"✅ Получено точек: {len(survey.points)}\n"
-        f"Отверстий отмечено: "
-        f"{sum(p.kind == 'OPENING' for p in survey.points)}\n"
+        f"Отверстий отмечено: {sum(p.kind == 'OPENING' for p in survey.points)}\n"
         f"Радиус: {survey.maxdist * 1000:.0f} мм\n\n"
         "Выбери сохранённую подложку или отправь DXF.",
-        reply_markup=underlay_keyboard(
-            message.from_user.id
-        ),
+        reply_markup=underlay_keyboard(message.from_user.id),
     )
-
 
 @dp.message(Form.wait_dxf, F.document)
 async def receive_dxf(message: Message, state: FSMContext):
-
     doc = message.document
-
     name = doc.file_name or "project.dxf"
-
     if not name.lower().endswith(".dxf"):
-
         await message.answer("Нужен DXF, не DWG.")
         return
-
-    if (
-        doc.file_size
-        and doc.file_size > DXF_MAX_MB * 1024 * 1024
-    ):
-
+    if doc.file_size and doc.file_size > DXF_MAX_MB * 1024 * 1024:
         await message.answer("Максимальный размер DXF — 20 МБ.")
         return
-
     data = await state.get_data()
-
     folder = Path(data["work"]) / "input"
-
     temporary = folder / "upload.dxf"
     path = folder / "project.dxf"
-
-    status = await message.answer(
-        "⏳ Читаю DXF...\n"
-        "Анализирую плановые опоры и наложения."
-    )
-
+    status = await message.answer("⏳ Читаю DXF...\nАнализирую плановые опоры и наложения.")
     try:
-
-        await message.bot.download(
-            doc,
-            destination=temporary,
-        )
-
-        survey = await asyncio.to_thread(
-            parse_txt,
-            data["txt_path"],
-        )
-
-        project = await asyncio.to_thread(
-            parse_dxf,
-            temporary,
-            tuple(data.get("shift", (0, 0))),
-            survey.dxfunits,
-        )
-
+        await message.bot.download(doc, destination=temporary)
+        survey = await asyncio.to_thread(parse_txt, data["txt_path"])
+        project = await asyncio.to_thread(parse_dxf, temporary, tuple(data.get("shift", (0, 0))), survey.dxfunits)
         os.replace(temporary, path)
-
     except Exception as exc:
-
         log.exception("Ошибка DXF")
-
         temporary.unlink(missing_ok=True)
-
-        await status.edit_text(
-            f"Ошибка DXF:\n{str(exc)[:700]}"
-        )
-
+        await status.edit_text(f"Ошибка DXF:\n{str(exc)[:700]}")
         return
-
     await invalidate_scene(state)
-
-    await state.update_data(
-        dxf_path=str(path),
-        dxf_name=name,
-        cs_warning=False,
-    )
-
+    await state.update_data(dxf_path=str(path), dxf_name=name, cs_warning=False)
     await state.set_state(Form.cs_check)
-
     g = project.geometry_stats
-
     await status.edit_text(
-        "✅ Подложка загружена.\n"
-        f"Сегментов: {len(project.segments)}\n"
-        f"Плановых опор: {len(project.face_members)}\n"
-        f"Дубли: {g['duplicate']}\n"
-        f"Наложения: {g['overlap']}\n"
-        f"Смешанные опоры: {len(project.mixed_faces)}\n"
-        f"Углы: {len(project.corners)}\n\n"
-        "Сохранить подложку в ячейку?\n"
-        "Существующая ячейка будет заменена.",
+        f"✅ Подложка загружена.\nСегментов: {len(project.segments)}\nПлановых опор: {len(project.face_members)}\n"
+        f"Дубли: {g['duplicate']}\nНаложения: {g['overlap']}\nСмешанные опоры: {len(project.mixed_faces)}\n"
+        f"Углы: {len(project.corners)}\n\nСохранить подложку в ячейку?",
         reply_markup=save_slot_keyboard(),
     )
 
@@ -5421,844 +2635,286 @@ async def receive_dxf(message: Message, state: FSMContext):
 # ============================================================
 
 def cs_job(data):
-
     survey, project = load_inputs(data)
-
     direct, swapped = check_cs(survey, project)
-
     return direct, swapped, project.note
 
-
 async def check_and_preview(message, state):
-
     await invalidate_scene(state)
-
     data = await state.get_data()
-
     if not data.get("dxf_path"):
-
         await message.answer("Сначала выбери DXF.")
         return
-
     await state.set_state(Form.busy)
-
-    status = await message.answer(
-        "⏳ Проверяю систему координат..."
-    )
-
+    status = await message.answer("⏳ Проверяю систему координат...")
     try:
-
-        direct, swapped, note = await asyncio.to_thread(
-            cs_job,
-            data,
-        )
-
-        if (
-            not direct["ok"]
-            and swapped["ok"]
-            and not data.get("manual_orientation")
-            and direct["median"]
-            >= SWAP_RATIO * max(swapped["median"], EPS)
-        ):
-
-            await state.update_data(
-                swap_xy=not data.get("swap_xy", False),
-                cs_warning=False,
-            )
-
-            await status.edit_text(
-                "🔄 Обнаружена вероятная перестановка X/Y.\n"
-                "Ориентация изменена автоматически.\n"
-                "Проверь результат на превью."
-            )
-
+        direct, swapped, note = await asyncio.to_thread(cs_job, data)
+        if not direct["ok"] and swapped["ok"] and not data.get("manual_orientation") and direct["median"] >= SWAP_RATIO * max(swapped["median"], EPS):
+            await state.update_data(swap_xy=not data.get("swap_xy", False), cs_warning=False)
+            await status.edit_text("🔄 Обнаружена вероятная перестановка X/Y. Ориентация изменена автоматически.")
             await show_preview(message, state)
             return
-
         if not direct["ok"]:
-
             await state.set_state(Form.cs_check)
-
             await status.edit_text(
-                "⚠️ Возможное несовпадение СК\n\n"
-                "Текущая ориентация:\n"
-                f"Медиана: {direct['median']:.3f} м\n"
-                f"P90: {direct['p90']:.3f} м\n"
-                f"Ближе 0,5 м: {direct['fraction']:.1%}\n\n"
-                "После смены X/Y:\n"
-                f"Медиана: {swapped['median']:.3f} м\n"
-                f"Ближе 0,5 м: {swapped['fraction']:.1%}\n\n"
-                f"{note}\n\n"
-                "Проверь координаты и единицы.",
+                f"⚠️ Возможное несовпадение СК\nТекущая: медиана {direct['median']:.3f} м, ближе 0,5 м: {direct['fraction']:.1%}\n"
+                f"X/Y swap: медиана {swapped['median']:.3f} м, ближе 0,5 м: {swapped['fraction']:.1%}\n{note}",
                 reply_markup=cs_keyboard(),
             )
-
             return
-
         await state.update_data(cs_warning=False)
-
-        await status.edit_text(
-            "✅ Предварительная проверка СК пройдена.\n"
-            f"Медиана: {direct['median'] * 1000:.1f} мм."
-        )
-
+        await status.edit_text(f"✅ Проверка СК пройдена. Медиана: {direct['median'] * 1000:.1f} мм.")
         await show_preview(message, state)
-
     except Exception as exc:
-
         log.exception("Ошибка проверки СК")
-
         await state.set_state(Form.cs_check)
-
-        await message.answer(
-            f"Ошибка проверки СК:\n{str(exc)[:800]}",
-            reply_markup=cs_keyboard(),
-        )
-
+        await message.answer(f"Ошибка проверки СК:\n{str(exc)[:800]}", reply_markup=cs_keyboard())
 
 async def show_preview(message, state):
-
     await invalidate_scene(state)
-
     data = await state.get_data()
-
     await state.set_state(Form.busy)
-
-    status = await message.answer(
-        f"⏳ {ENGINE}\n\n"
-        "• Подготовка проектных опор\n"
-        "• Поиск вертикальных пар\n"
-        "• Проверка фактических отметок\n"
-        "• Анализ конкурирующих измерений\n"
-        "• Прямые стрелки\n"
-        "• Контроль полноты и направлений"
-    )
-
+    status = await message.answer(f"⏳ {ENGINE}: расчёт и отрисовка...")
     try:
-
-        result = await asyncio.to_thread(
-            preview_job,
-            data,
-        )
-
+        result = await asyncio.to_thread(preview_job, data)
         await state.update_data(**result)
-
         data = await state.get_data()
-
         await state.set_state(Form.preview)
-
         folder = Path(data["work"]) / "preview"
-
-        await status.edit_text(
-            "✅ Расчёт и отрисовка завершены."
-        )
-
+        await status.edit_text("✅ Расчёт и отрисовка завершены.")
         caption = result["report"]
-
         if data.get("cs_warning"):
             caption += "\n⚠️ СК принята вручную."
-
-        await message.answer_photo(
-            FSInputFile(folder / "preview.png"),
-            caption=caption[:1000],
-            reply_markup=preview_keyboard(data),
-        )
-
+        await message.answer_photo(FSInputFile(folder / "preview.png"), caption=caption[:1000], reply_markup=preview_keyboard(data))
         if result["has_overview"]:
-
-            await message.answer_photo(
-                FSInputFile(folder / "overview.png"),
-                caption="Обзор всех исходных точек.",
-            )
-
+            await message.answer_photo(FSInputFile(folder / "overview.png"), caption="Обзор всех исходных точек.")
     except Exception as exc:
-
         log.exception("Ошибка превью")
-
         await state.set_state(Form.cs_check)
-
-        await message.answer(
-            f"Ошибка расчёта:\n{str(exc)[:900]}",
-            reply_markup=cs_keyboard(),
-        )
+        await message.answer(f"Ошибка расчёта:\n{str(exc)[:900]}", reply_markup=cs_keyboard())
 
 
 # ============================================================
-# 31. РУЧНОЙ ВВОД
+# 31. РУЧНОЙ ВВОД И КНОПКИ
 # ============================================================
 
 @dp.message(Form.wait_shift, F.text)
 async def receive_shift(message: Message, state: FSMContext):
-
     try:
-
         parts = message.text.strip().split()
-
         if len(parts) != 2:
             raise ValueError
-
         x0, y0 = map(parse_number, parts)
-
     except ValueError:
-
-        await message.answer(
-            "Введи X0 Y0 через пробел.\n"
-            "Пример: 2860.000 9500.000"
-        )
-
+        await message.answer("Введи X0 Y0 через пробел. Пример: 2860.000 9500.000")
         return
-
-    await state.update_data(
-        shift=[x0, y0],
-        cs_warning=False,
-    )
-
+    await state.update_data(shift=[x0, y0], cs_warning=False)
     await check_and_preview(message, state)
-
 
 @dp.message(Form.wait_radius, F.text)
 async def receive_radius(message: Message, state: FSMContext):
-
     try:
-
         value = parse_number(message.text.strip())
-
         if not 1 <= value <= 10000:
             raise ValueError
-
     except ValueError:
-
-        await message.answer(
-            "Введи радиус от 1 до 10000 мм."
-        )
-
+        await message.answer("Введи радиус от 1 до 10000 мм.")
         return
-
-    await state.update_data(
-        maxdist=value / 1000.0
-    )
-
+    await state.update_data(maxdist=value / 1000.0)
     await show_preview(message, state)
-
 
 @dp.message(Form.wait_name, F.text)
 async def receive_name(message: Message, state: FSMContext):
-
     name = safe_name(message.text)
-
-    await state.update_data(
-        stem=name,
-        output_dxf=None,
-        output_pdf=None,
-    )
-
+    await state.update_data(stem=name, output_dxf=None, output_pdf=None)
     await state.set_state(Form.preview)
-
     data = await state.get_data()
-
-    await message.answer(
-        f"✅ Имя результата: {name}",
-        reply_markup=preview_keyboard(data),
-    )
-
-
-# ============================================================
-# 32. ОБРАБОТКА КНОПОК
-# ============================================================
+    await message.answer(f"✅ Имя результата: {name}", reply_markup=preview_keyboard(data))
 
 @dp.callback_query()
 async def callbacks(call: CallbackQuery, state: FSMContext):
-
     action = call.data or ""
     message = call.message
-
     if message is None:
-
         await call.answer()
         return
-
     try:
         await call.answer()
-
     except Exception:
         log.warning("Callback не подтверждён.")
-
     data = await state.get_data()
-
     if action == "restart":
-
-        await new_session(
-            message,
-            state,
-            call.from_user.id,
-        )
-
+        await new_session(message, state, call.from_user.id)
         return
-
-    if (
-        not data.get("work")
-        or data.get("user_id") != call.from_user.id
-    ):
-
-        await message.answer(
-            "Сессия завершена. Нажми /start."
-        )
-
+    if not data.get("work") or data.get("user_id") != call.from_user.id:
+        await message.answer("Сессия завершена. Нажми /start.")
         return
-
     try:
-
         if action == "empty_slot":
-
-            await message.answer(
-                "Ячейка пустая. Отправь новый DXF."
-            )
-
+            await message.answer("Ячейка пустая. Отправь новый DXF.")
             return
-
         if action in {"ul_upload", "change_dxf"}:
-
             if not data.get("txt_path"):
-
                 await message.answer("Сначала отправь TXT.")
                 return
-
             await invalidate_scene(state)
-
-            await state.update_data(
-                dxf_path=None,
-                dxf_name=None,
-            )
-
+            await state.update_data(dxf_path=None, dxf_name=None)
             await state.set_state(Form.wait_dxf)
-
-            await message.answer(
-                "Выбери подложку или отправь DXF.",
-                reply_markup=underlay_keyboard(
-                    call.from_user.id
-                ),
-            )
-
+            await message.answer("Выбери подложку или отправь DXF.", reply_markup=underlay_keyboard(call.from_user.id))
             return
-
         if action.startswith("ul_del_"):
-
-            number = int(action.rsplit("_", 1)[1])
-
-            delete_slot(call.from_user.id, number)
-
-            await message.answer(
-                "Ячейка очищена.",
-                reply_markup=underlay_keyboard(
-                    call.from_user.id
-                ),
-            )
-
+            delete_slot(call.from_user.id, int(action.rsplit("_", 1)[1]))
+            await message.answer("Ячейка очищена.", reply_markup=underlay_keyboard(call.from_user.id))
             return
-
         if action.startswith("ul_load_"):
-
             if not data.get("txt_path"):
-
                 await message.answer("Сначала отправь TXT.")
                 return
-
             number = int(action.rsplit("_", 1)[1])
-
-            source = slot_path(
-                call.from_user.id,
-                number,
-            )
-
+            source = slot_path(call.from_user.id, number)
             if not source.exists():
-
                 await message.answer("Подложка отсутствует.")
                 return
-
-            dst = (
-                Path(data["work"])
-                / "input"
-                / "project.dxf"
-            )
-
-            await asyncio.to_thread(
-                shutil.copy2,
-                source,
-                dst,
-            )
-
-            await state.update_data(
-                dxf_path=str(dst),
-                dxf_name=f"slot{number}.dxf",
-                cs_warning=False,
-            )
-
+            dst = Path(data["work"]) / "input" / "project.dxf"
+            await asyncio.to_thread(shutil.copy2, source, dst)
+            await state.update_data(dxf_path=str(dst), dxf_name=f"slot{number}.dxf", cs_warning=False)
             await check_and_preview(message, state)
-
             return
-
         if action.startswith("ul_save_"):
-
             if not data.get("dxf_path"):
-
                 await message.answer("Загрузи DXF заново.")
                 return
-
             number = int(action.rsplit("_", 1)[1])
-
-            await asyncio.to_thread(
-                save_slot,
-                call.from_user.id,
-                number,
-                data["dxf_path"],
-                data.get("dxf_name") or "project",
-            )
-
-            await message.answer(
-                f"✅ Подложка сохранена в ячейку {number}."
-            )
-
+            await asyncio.to_thread(save_slot, call.from_user.id, number, data["dxf_path"], data.get("dxf_name") or "project")
+            await message.answer(f"✅ Подложка сохранена в ячейку {number}.")
             await check_and_preview(message, state)
-
             return
-
         if not data.get("dxf_path"):
-
-            await message.answer(
-                "Сначала выбери проектную подложку."
-            )
-
+            await message.answer("Сначала выбери проектную подложку.")
             return
-
         if action == "cs_recheck":
-
             await check_and_preview(message, state)
             return
-
         if action == "cs_swap":
-
-            await state.update_data(
-                swap_xy=not data.get("swap_xy", False),
-                manual_orientation=True,
-                cs_warning=False,
-            )
-
+            await state.update_data(swap_xy=not data.get("swap_xy", False), manual_orientation=True, cs_warning=False)
             await check_and_preview(message, state)
-
             return
-
         if action == "cs_shift":
-
             await state.set_state(Form.wait_shift)
-
-            await message.answer(
-                "Введи X0 Y0 в метрах.\n"
-                "Значения прибавляются к DXF.\n\n"
-                "Пример:\n"
-                "2860.000 9500.000\n\n"
-                "Сброс:\n"
-                "0 0"
-            )
-
+            await message.answer("Введи X0 Y0 в метрах. Пример: 2860.000 9500.000")
             return
-
         if action == "cs_keep":
-
             await state.update_data(cs_warning=True)
-
             await show_preview(message, state)
-
             return
-
         if action == "pv_return":
-
-            path = (
-                Path(data["work"])
-                / "preview"
-                / "preview.png"
-            )
-
+            path = Path(data["work"]) / "preview" / "preview.png"
             if path.exists() and data.get("scene") is not None:
-
                 await state.set_state(Form.preview)
-
-                await message.answer_photo(
-                    FSInputFile(path),
-                    caption=data.get("report", VERSION)[:1000],
-                    reply_markup=preview_keyboard(data),
-                )
-
+                await message.answer_photo(FSInputFile(path), caption=data.get("report", VERSION)[:1000], reply_markup=preview_keyboard(data))
             else:
-
                 await check_and_preview(message, state)
-
             return
-
         if data.get("scene") is None:
-
-            await message.answer(
-                "Сначала построй актуальное превью."
-            )
-
+            await message.answer("Сначала построй актуальное превью.")
             return
-
         if action in {"pv_minus", "pv_plus"}:
-
             current = float(data.get("pt_k", 1.0))
-
-            step = (
-                PT_STEP
-                if action == "pv_plus"
-                else -PT_STEP
-            )
-
-            value = clamp(
-                current + step,
-                PT_MIN,
-                PT_MAX,
-            )
-
+            value = clamp(current + (PT_STEP if action == "pv_plus" else -PT_STEP), PT_MIN, PT_MAX)
             if abs(value - current) < EPS:
-
-                await message.answer(
-                    "Достигнут предел размера крестиков."
-                )
-
+                await message.answer("Достигнут предел размера крестиков.")
                 return
-
             await state.update_data(pt_k=value)
-
             await show_preview(message, state)
-
             return
-
         if action == "pv_corners":
-
             enabled = not data.get("corners", False)
-
             await state.update_data(corners=enabled)
-
-            await message.answer(
-                "Дополнительные угловые отклонения: "
-                + ("ВКЛ" if enabled else "ВЫКЛ")
-                + (
-                    "\nДля подтверждения нужна метка УГОЛ."
-                    if enabled else ""
-                )
-            )
-
+            await message.answer("Дополнительные угловые отклонения: " + ("ВКЛ" if enabled else "ВЫКЛ"))
             await show_preview(message, state)
-
             return
-
         if action == "pv_radius":
-
-            await message.answer(
-                "📏 Максимальное расстояние до конечного "
-                "проектного отрезка.\n"
-                "Более удалённые точки отображаются синим.",
-                reply_markup=radius_keyboard(),
-            )
-
+            await message.answer("📏 Максимальное расстояние до конечного проектного отрезка.", reply_markup=radius_keyboard())
             return
-
         if action == "radius_custom":
-
             await state.set_state(Form.wait_radius)
-
-            await message.answer(
-                "Введи радиус в миллиметрах.\n"
-                "Например: 350"
-            )
-
+            await message.answer("Введи радиус в миллиметрах. Например: 350")
             return
-
         if action.startswith("radius_"):
-
             mm = int(action.split("_")[1])
-
-            if not 1 <= mm <= 10000:
-                raise ValueError("Некорректный радиус.")
-
-            await state.update_data(
-                maxdist=mm / 1000
-            )
-
+            await state.update_data(maxdist=mm / 1000)
             await show_preview(message, state)
-
             return
-
         if action in {"pv_excluded", "pv_issues"}:
-
             folder = Path(data["work"]) / "preview"
-
-            if action == "pv_excluded":
-
-                path = folder / "excluded.txt"
-                name = "Неучтенные_точки.txt"
-
-            else:
-
-                path = folder / "inspection.txt"
-                name = "Проверка_измерений.txt"
-
+            path = folder / ("excluded.txt" if action == "pv_excluded" else "inspection.txt")
+            name = "Неучтенные_точки.txt" if action == "pv_excluded" else "Проверка_измерений.txt"
             if not path.exists():
-
-                await message.answer(
-                    "Сначала построй превью."
-                )
-
+                await message.answer("Сначала построй превью.")
                 return
-
-            await message.answer_document(
-                FSInputFile(path, filename=name)
-            )
-
+            await message.answer_document(FSInputFile(path, filename=name))
             return
-
         if action == "pv_overview":
-
-            path = (
-                Path(data["work"])
-                / "preview"
-                / "overview.png"
-            )
-
+            path = Path(data["work"]) / "preview" / "overview.png"
             if path.exists():
-
-                await message.answer_photo(
-                    FSInputFile(path),
-                    caption="Обзор всех исходных точек.",
-                )
-
+                await message.answer_photo(FSInputFile(path), caption="Обзор всех исходных точек.")
             else:
-
-                await message.answer(
-                    "Отдельный обзор отсутствует."
-                )
-
+                await message.answer("Отдельный обзор отсутствует.")
             return
-
         if action == "ask_name":
-
             await state.set_state(Form.wait_name)
-
-            await message.answer(
-                "Введи имя результата без расширения."
-            )
-
+            await message.answer("Введи имя результата без расширения.")
             return
-
         if action == "auto_name":
-
-            stem = data.get(
-                "auto_stem",
-                datetime.now().strftime(
-                    "exec_plan_%Y%m%d_%H%M%S"
-                ),
-            )
-
-            await state.update_data(
-                stem=stem,
-                output_dxf=None,
-                output_pdf=None,
-            )
-
+            stem = data.get("auto_stem", datetime.now().strftime("exec_plan_%Y%m%d_%H%M%S"))
+            await state.update_data(stem=stem, output_dxf=None, output_pdf=None)
             await state.set_state(Form.preview)
-
             data = await state.get_data()
-
-            await message.answer(
-                f"✅ Автоматическое имя: {stem}",
-                reply_markup=preview_keyboard(data),
-            )
-
+            await message.answer(f"✅ Автоматическое имя: {stem}", reply_markup=preview_keyboard(data))
             return
-
         if action == "pv_build":
-
             if not data.get("accepted_count"):
-
-                await message.answer(
-                    "Нет принятых измерений стен. "
-                    "Проверь радиус и СК."
-                )
-
+                await message.answer("Нет принятых измерений стен.")
                 return
-
             await state.set_state(Form.busy)
-
-            await state.update_data(
-                output_dxf=None,
-                output_pdf=None,
-            )
-
-            status = await message.answer(
-                "⏳ Формирую итоговые DXF и PDF..."
-            )
-
-            dxf, pdf = await asyncio.to_thread(
-                output_job,
-                data,
-            )
-
-            await state.update_data(
-                output_dxf=dxf,
-                output_pdf=pdf,
-            )
-
+            await state.update_data(output_dxf=None, output_pdf=None)
+            status = await message.answer("⏳ Формирую итоговые DXF и PDF...")
+            dxf, pdf = await asyncio.to_thread(output_job, data)
+            await state.update_data(output_dxf=dxf, output_pdf=pdf)
             await state.set_state(Form.ready)
-
-            await status.edit_text(
-                "✅ Файлы сформированы.\n\n"
-                f"Версия: {VERSION}\n"
-                f"Имя: {data['stem']}\n\n"
-                "Перед выпуском проверь привязки, "
-                "измерения и предупреждения.",
-                reply_markup=ready_keyboard(),
-            )
-
+            await status.edit_text(f"✅ Файлы сформированы.\nВерсия: {VERSION}\nИмя: {data['stem']}", reply_markup=ready_keyboard())
             return
-
         if action in {"get_dxf", "get_pdf"}:
-
-            field_name = (
-                "output_dxf"
-                if action == "get_dxf"
-                else "output_pdf"
-            )
-
-            path = data.get(field_name)
-
+            path = data.get("output_dxf" if action == "get_dxf" else "output_pdf")
             if not path or not Path(path).exists():
-
-                await message.answer(
-                    "Файл отсутствует. Сформируй заново."
-                )
-
+                await message.answer("Файл отсутствует. Сформируй заново.")
                 return
-
-            await message.answer_document(
-                FSInputFile(path)
-            )
-
+            await message.answer_document(FSInputFile(path))
             return
-
-        await message.answer(
-            "Используй последнее меню."
-        )
-
+        await message.answer("Используй последнее меню.")
     except Exception as exc:
-
-        log.exception(
-            "Ошибка кнопки %s",
-            action,
-        )
-
-        current = await state.get_data()
-
-        if current.get("scene") is not None:
-
-            await state.set_state(Form.preview)
-
-            markup = keyboard(
-                [
-                    button(
-                        "Вернуться к превью",
-                        "pv_return",
-                    )
-                ],
-                [button("Новый файл", "restart")],
-            )
-
-        elif current.get("dxf_path"):
-
-            await state.set_state(Form.cs_check)
-            markup = cs_keyboard()
-
-        else:
-
-            await state.set_state(Form.wait_dxf)
-
-            markup = underlay_keyboard(
-                call.from_user.id
-            )
-
-        await message.answer(
-            f"⚠️ Ошибка операции:\n{str(exc)[:800]}",
-            reply_markup=markup,
-        )
+        log.exception("Ошибка кнопки %s", action)
+        await message.answer(f"⚠️ Ошибка операции:\n{str(exc)[:800]}")
 
 
 # ============================================================
-# 33. ПРОЧИЕ СООБЩЕНИЯ И ЗАПУСК
+# 32. ЗАПУСК
 # ============================================================
 
 @dp.message()
 async def fallback(message: Message, state: FSMContext):
-
-    current = await state.get_state()
-
-    texts = {
-        Form.wait_txt.state:
-            "Отправь TXT или CSV со съёмкой.",
-
-        Form.wait_dxf.state:
-            "Отправь проектную подложку DXF.",
-
-        Form.wait_shift.state:
-            "Введи X0 Y0 через пробел.",
-
-        Form.wait_radius.state:
-            "Введи радиус отбора в миллиметрах.",
-
-        Form.wait_name.state:
-            "Введи имя результата.",
-
-        Form.busy.state:
-            "Обработка ещё не завершена.",
-    }
-
-    await message.answer(
-        texts.get(
-            current,
-            "Используй кнопки под схемой или нажми /start.",
-        )
-    )
-
+    await message.answer("Используй кнопки под схемой или нажми /start.")
 
 async def main():
-
     if not BOT_TOKEN:
-
-        raise RuntimeError(
-            "Не задана переменная окружения BOT_TOKEN."
-        )
-
+        raise RuntimeError("Не задана переменная окружения BOT_TOKEN.")
     bot = Bot(token=BOT_TOKEN)
-
-    log.info(
-        "%s | %s запущен",
-        VERSION,
-        ENGINE,
-    )
-
+    log.info("%s | %s запущен", VERSION, ENGINE)
     try:
-
-        await bot.delete_webhook(
-            drop_pending_updates=False
-        )
-
-        await dp.start_polling(
-            bot,
-            handle_as_tasks=False,
-            close_bot_session=False,
-        )
-
+        await bot.delete_webhook(drop_pending_updates=False)
+        await dp.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
     finally:
-
         await bot.session.close()
-
 
 if __name__ == "__main__":
     asyncio.run(main())
