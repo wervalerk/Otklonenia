@@ -63,7 +63,7 @@ from aiogram.types import (
 # 01. НАСТРОЙКИ
 # ============================================================
 
-VERSION = "Vertical v2.4.2"
+VERSION = "Vertical v2.4.3"
 ENGINE = "Geometry Pair Engine"
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
@@ -124,6 +124,9 @@ DETAIL_MAX_CLUSTERS = 3
 HOLE_CLUSTER_MAX_SPAN = 1.60
 HOLE_CLUSTER_MIN_PTS = 5
 AUTO_HOLE_LAYER = "ОТВЕРСТИЯ_АВТО"
+AUTO_HOLE_COLOR = "#b000b5"
+WALL_THICK_MIN = 0.12
+WALL_THICK_MAX = 0.60
 
 INK = "#111111"
 GREY = "#808080"
@@ -329,6 +332,8 @@ class Scene:
     flags: list
     off: float
     levels: list
+    auto_openings: list = field(default_factory=list)
+    auto_opening_groups: list = field(default_factory=list)
     pairs: int = 0
     conflicts: int = 0
     pair_stats: Counter = field(default_factory=Counter)
@@ -1002,53 +1007,127 @@ def nearby_faces(p, project, survey):
 # ============================================================
 
 
-def detect_hole_clusters(points, max_span=HOLE_CLUSTER_MAX_SPAN, min_pts=HOLE_CLUSTER_MIN_PTS):
-    """Находит компактные скопления точек (вероятные проёмы/отверстия) для диагностики и авто-пометки."""
+def point_in_wall_body(p, project):
+    """Проверяет, лежит ли точка внутри тела стены (между двумя параллельными гранями толщиной 0.12..0.60 м)."""
+    if project is None or project.tree is None:
+        return False
+    radius = WALL_THICK_MAX
+    indices = project.tree.query(box(p.x - radius, p.y - radius, p.x + radius, p.y + radius))
+    by_face = {}
+    for raw in indices:
+        i = int(raw)
+        s = project.segments[i]
+        if not straight_segment(s):
+            continue
+        pr = project_point(p, s, i)
+        if pr.excess > 0.08 or pr.perpendicular > WALL_THICK_MAX:
+            continue
+        old = by_face.get(pr.face)
+        if old is None or pr.distance < old.distance:
+            by_face[pr.face] = pr
+    projs = list(by_face.values())
+    for i, a in enumerate(projs):
+        ax_a = project.face_axes[a.face]
+        for b in projs[i + 1:]:
+            ax_b = project.face_axes[b.face]
+            if abs(dot(ax_a, ax_b)) < 0.995:
+                continue
+            thick = a.perpendicular + b.perpendicular
+            if WALL_THICK_MIN <= thick <= WALL_THICK_MAX:
+                if dot(a.direction, b.direction) < -0.5:
+                    return True
+    return False
+
+def detect_wall_openings(points, project=None, max_span=HOLE_CLUSTER_MAX_SPAN):
+    """Автоматически находит группы точек отверстий и проёмов по 3D-геометрии:
+    промежуточные отметки H, положение в теле стены и прямоугольный габарит (s, H)."""
     candidates = [p for p in points if not p.kind]
-    if len(candidates) < min_pts:
+    if len(candidates) < 2:
         return [], set()
+
+    hs = sorted(p.h for p in candidates)
+    h_span = hs[-1] - hs[0]
+    bottom_h = median(hs[:max(1, len(hs) // 3)])
+    top_h = median(hs[-max(1, len(hs) // 3):])
+    has_two_levels = (top_h - bottom_h) >= 1.20
+
+    mid_uids = set()
+    body_uids = set()
+    for p in candidates:
+        if has_two_levels and (bottom_h + 0.45) < p.h < (top_h - 0.30):
+            mid_uids.add(p.uid)
+        if project is not None and point_in_wall_body(p, project):
+            body_uids.add(p.uid)
+
+    # Группируем локальные скопления точек (радиус до 1.15 м)
     used = [False] * len(candidates)
-    clusters = []
-    radius = max_span * 0.65
+    groups = []
+    radius = min(max_span * 0.72, 1.15)
     for i in range(len(candidates)):
         if used[i]:
             continue
         stack = [i]
         used[i] = True
-        group = []
+        grp = []
         while stack:
             k = stack.pop()
             pk = candidates[k]
-            group.append(pk)
+            grp.append(pk)
             for j in range(len(candidates)):
                 if not used[j]:
                     pj = candidates[j]
                     if math.hypot(pj.x - pk.x, pj.y - pk.y) <= radius:
                         used[j] = True
                         stack.append(j)
-        if len(group) >= min_pts:
-            xs = [p.x for p in group]
-            ys = [p.y for p in group]
-            span = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
-            hs = [p.h for p in group]
-            h_spread = max(hs) - min(hs)
-            if span <= max_span and h_spread <= 1.20:
-                clusters.append(group)
-    auto_uids = {p.uid for grp in clusters for p in grp}
-    return clusters, auto_uids
+        if len(grp) < 2:
+            continue
+        xs = [p.x for p in grp]
+        ys = [p.y for p in grp]
+        ghs = [p.h for p in grp]
+        xy_span = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+        dh = max(ghs) - min(ghs)
+        n_mid = sum(p.uid in mid_uids for p in grp)
+        n_body = sum(p.uid in body_uids for p in grp)
+
+        # Критерии проёма/отверстия:
+        # 1) Компактная группа >= 3 точек с промежуточными H или в теле стены
+        # 2) Компактная плотная серия >= 5 точек с малым разбросом H (верхние/нижние отверстия)
+        # 3) Диагональ из 2 точек с промежуточными H / в теле стены и габаритом 0.25..2.5 м
+        is_opening = False
+        if len(grp) >= 3 and xy_span <= 3.50 and (n_mid >= 2 or n_body >= 2):
+            is_opening = True
+        elif len(grp) >= HOLE_CLUSTER_MIN_PTS and xy_span <= max_span and dh <= 1.20:
+            is_opening = True
+        elif len(grp) == 2 and 0.25 <= xy_span <= 2.50 and 0.25 <= dh <= 2.50 and (n_mid >= 1 and (n_mid == 2 or n_body >= 1)):
+            is_opening = True
+
+        if is_opening:
+            groups.append({
+                "points": grp,
+                "width_mm": int(round(xy_span * 1000)),
+                "height_mm": int(round(dh * 1000)),
+                "mid_count": n_mid,
+                "body_count": n_body,
+            })
+
+    auto_uids = {p.uid for g in groups for p in g["points"]}
+    return groups, auto_uids
 
 def compute(survey, project):
     rows = []
     excluded = []
     openings = []
-    hole_clusters, auto_hole_uids = detect_hole_clusters(survey.points)
+    auto_openings = []
+    hole_clusters, auto_hole_uids = detect_wall_openings(survey.points, project)
     project.geometry_stats["auto_hole_clusters"] = len(hole_clusters)
     project.geometry_stats["auto_hole_points"] = len(auto_hole_uids)
-    auto_holes = []
 
     for p in survey.points:
         if p.kind == "OPENING":
             openings.append(p)
+            continue
+        if p.uid in auto_hole_uids:
+            auto_openings.append(p)
             continue
         faces = nearby_faces(p, project, survey)
         best = faces[0]
@@ -1090,10 +1169,6 @@ def compute(survey, project):
             if candidate.distance <= best.distance + AMBIGUOUS_TOL + EPS and candidate.face not in corner_faces:
                 add_issue(row, W_FACE)
                 break
-        if p.uid in auto_hole_uids:
-            add_issue(row, "Авто-кластер отверстия (проверка)")
-            diagnostic(row, "Попадание в компактное скопление точек (возможный проём/отверстие).")
-            auto_holes.append(p)
         rows.append(row)
         if confirmed and survey.corners:
             _, i, j = valid[0]
@@ -1115,7 +1190,7 @@ def compute(survey, project):
                 if other.face in project.mixed_faces:
                     add_issue(extra, W_SOURCE)
                 rows.append(extra)
-    return rows, excluded, openings
+    return rows, excluded, openings, auto_openings, hole_clusters
 
 
 # ============================================================
@@ -1807,6 +1882,8 @@ def special_points(scene):
         yield e.p, EXCLUDED_LAYER, BLUE
     for p in scene.openings:
         yield p, OPENING_LAYER, OPENING_COLOR
+    for p in scene.auto_openings:
+        yield p, AUTO_HOLE_LAYER, AUTO_HOLE_COLOR
 
 def place_special_points(scene):
     off = scene.off
@@ -1876,11 +1953,12 @@ def validate_measurements(scene):
     accepted = Counter(r.p.uid for r in scene.rows if not r.additional)
     rejected = Counter(e.p.uid for e in scene.excluded)
     openings = Counter(p.uid for p in scene.openings)
-    if accepted & rejected or accepted & openings or rejected & openings:
+    auto_op = Counter(p.uid for p in scene.auto_openings)
+    if (accepted & rejected) or (accepted & openings) or (accepted & auto_op) or (rejected & openings) or (rejected & auto_op) or (openings & auto_op):
         raise ValueError("Дублирование категорий точек.")
-    if source != accepted + rejected + openings:
+    if source != accepted + rejected + openings + auto_op:
         raise ValueError("Нарушено распределение исходных UID.")
-    if set(scene.special_items) != set(rejected) | set(openings):
+    if set(scene.special_items) != set(rejected) | set(openings) | set(auto_op):
         raise ValueError("Потеряны подписи отдельных точек.")
     calculated = Counter((r.p.uid, r.proj.face, r.additional) for r in scene.rows)
     rendered = Counter((r.p.uid, r.proj.face, r.additional) for f in scene.flags for r in f.rows)
@@ -1964,7 +2042,7 @@ def load_inputs(data):
 def build_scene(data):
     started = time.monotonic()
     survey, project = load_inputs(data)
-    rows, excluded, openings = compute(survey, project)
+    rows, excluded, openings, auto_openings, auto_opening_groups = compute(survey, project)
     levels, pairs, stats = assign_marks(rows, survey, project)
     off = geom_offset(project)
     flags = make_flags(rows, survey, project, off)
@@ -1974,6 +2052,8 @@ def build_scene(data):
         rows=rows,
         excluded=excluded,
         openings=openings,
+        auto_openings=auto_openings,
+        auto_opening_groups=auto_opening_groups,
         flags=flags,
         off=off,
         levels=levels,
@@ -2153,6 +2233,8 @@ def draw_scene(scene, overview=False, crop_bounds=None, detail_title=""):
     footer = f"{VERSION}   |   Принято: {accepted}   |   Пар: {scene.pairs}   |   Не учтено: {len(scene.excluded)}   |   Радиус: {scene.survey.maxdist * 1000:.0f} мм"
     if scene.openings:
         footer += f"   |   Отверстия: {len(scene.openings)}"
+    if scene.auto_openings:
+        footer += f"   |   Авто-отверстия: {len(scene.auto_openings)}"
     if overview:
         footer = "Обзор всех точек   |   " + footer
     if detail_title:
@@ -2160,7 +2242,7 @@ def draw_scene(scene, overview=False, crop_bounds=None, detail_title=""):
 
     fig.text(0.025, 0.022, footer, fontsize=8, color=INK, va="center", ha="left")
     handles = []
-    for enabled, color, label in ((scene.excluded, BLUE, "Неучтённые точки"), (scene.openings, OPENING_COLOR, "Отверстия — факт")):
+    for enabled, color, label in ((scene.excluded, BLUE, "Неучтённые точки"), (scene.openings, OPENING_COLOR, "Отверстия — факт"), (scene.auto_openings, AUTO_HOLE_COLOR, "Отверстия — авто")):
         if enabled:
             handles.append(Line2D([0], [0], color=color, marker="+", linestyle="None", markersize=7, label=label))
     if handles:
@@ -2211,7 +2293,7 @@ def write_dxf(path, scene):
     doc.styles.new("GEOCYR", dxfattribs={"font": DXF_FONT})
     layers = {
         "PROJ": 8, "FACT": 7, "ARROW": 7, "TAG": 7, "DELTA": 7, "OVER": 1,
-        CORNER_LAYER: 7, CHECK_LAYER: 30, NUMBER_LAYER: 8, EXCLUDED_LAYER: 5, OPENING_LAYER: 4,
+        CORNER_LAYER: 7, CHECK_LAYER: 30, NUMBER_LAYER: 8, EXCLUDED_LAYER: 5, OPENING_LAYER: 4, AUTO_HOLE_LAYER: 6,
     }
     for name, color in layers.items():
         if name not in doc.layers:
